@@ -48,11 +48,25 @@ project:
             - -Wl,--no-warn-rwx-segments
           Library:
             - m
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
+          Library:
+            - m
   linker:
     - script: ./M5531.scf
       for-compiler: AC6
     - script: ./M5531.ld
       for-compiler: GCC
+    - script: ./M5531.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:

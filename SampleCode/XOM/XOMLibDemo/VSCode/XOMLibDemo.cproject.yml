@@ -45,6 +45,16 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
     - setup: Options for Bank0
       for-context: .Bank0
       output:
@@ -62,6 +72,8 @@ project:
       for-compiler: AC6
     - script: ./XOMLibDemo.ld
       for-compiler: GCC
+    - script: ./XOMLibDemo.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -79,5 +91,7 @@ project:
         - file: ../main.c
         - file: ../../XOMLib/lib/XOMLib.lib
           for-compiler: AC6
-        - file: ../../XOMLib/lib/libXOMLib.a
+        - file: ../../XOMLib/lib/libXOMLib_GNUC.a
           for-compiler: GCC
+        - file: ../../XOMLib/lib/libXOMLib_LLVM.a
+          for-compiler: CLANG

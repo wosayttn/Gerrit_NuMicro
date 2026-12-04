@@ -49,11 +49,24 @@ project:
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
             - -Wl,--out-implib="../../lib/libnsc.a",--cmse-implib
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
+            - -Wl,--out-implib="../../lib/libnsc.a",--cmse-implib
   linker:
     - script: ./Secure.scf
       for-compiler: AC6
     - script: ./Secure.ld
       for-compiler: GCC
+    - script: ./Secure.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:

@@ -1,0 +1,303 @@
+#!/usr/bin/env python3
+"""Batch-flash every build artifact to the M5531 board and capture UART.
+
+For each .bin produced by the VSCode build workflow (the
+``firmware-artifacts`` artifact, which preserves the SampleCode tree):
+
+  1. print ``=== <path> ===``
+  2. flash it to APROM (0x00100000) with fast_flash.py --dormant
+     through the Wi-Fi DAPLink board on the tailnet
+  3. capture the target UART (TCP2UART, port 1234) for up to
+     --run-seconds (default 10) after flashing; the target is reset
+     and resumed by fast_flash, so this is its boot/run output
+  4. print the UART output, classify the result, move to the next
+
+One failure never stops the batch. Results are written as JSON and a
+Markdown summary (also appended to $GITHUB_STEP_SUMMARY by the
+workflow). Classification per image:
+
+  ok          flashed, UART produced output
+  no-uart     flashed, no UART output within the run window
+  flash-fail  fast_flash failed (connect/erase/program/verify)
+  skipped     image larger than APROM (2 MB) or empty
+  skipped-special
+              Secure/NonSecure/LDROM/NuBL/XOM/Loader image, not a
+              standalone APROM program; not flashed by default
+              because booting one from APROM can lock up the target
+              (DP alive, AP/core FAULT) and break the rest of the
+              batch. Pass --include-special to flash them anyway.
+
+Usage (CI and local VM alike; set DAPLINK_TUNNEL_PROXY=1 on the VM):
+  batch_deploy_m5531.py --artifacts-dir artifacts --pack NuMicroM55_DFP.pack \
+      [--context llvm|gcc|armclang|all] [--project-filter TEXT] \
+      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 10]
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+APROM_SIZE = 2 * 1024 * 1024
+CONTEXT_DIRS = {"llvm": ["LLVM"], "gcc": ["GNUC"],
+                "armclang": ["ARMCLANG"],
+                "all": ["LLVM", "GNUC", "ARMCLANG"]}
+# Images that are not standalone APROM programs. Skipped by default
+# (see skipped-special above); --include-special flashes them anyway.
+SPECIAL_RE = re.compile(
+    r"(LDROM|Secure|NonSecure|NuBL|XOM|DirectBoot|Bootloader|Loader)",
+    re.IGNORECASE)
+
+
+def discover(root: Path, context: str, project_filter: str):
+    """All build-output .bin files: <proj>/VSCode/out/<name>/<COMP>/..."""
+    bins = []
+    for comp in CONTEXT_DIRS[context]:
+        bins += root.rglob(f"out/*/{comp}/**/*.bin")
+    bins = sorted({b for b in bins if b.is_file()})
+    if project_filter:
+        bins = [b for b in bins if project_filter in str(b)]
+    return bins
+
+
+class UartCapture:
+    """TCP2UART connection collecting timestamped chunks in a thread."""
+
+    def __init__(self, host, port):
+        self.host, self.port = host, port
+        self.chunks = []          # (monotonic_ts, bytes)
+        self.sock = None
+        self.thread = None
+        self.stop = threading.Event()
+
+    def start(self):
+        if os.environ.get("DAPLINK_TUNNEL_PROXY") == "1":
+            from elaphurelink_pyocd import _connect_via_tunnel
+            self.sock = _connect_via_tunnel(self.host, self.port, 15.0)
+        else:
+            self.sock = socket.create_connection((self.host, self.port), 15.0)
+        self.sock.settimeout(0.5)
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+
+    def _run(self):
+        while not self.stop.is_set():
+            try:
+                data = self.sock.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not data:
+                break
+            self.chunks.append((time.monotonic(), data))
+
+    def bytes_since(self, ts):
+        return b"".join(d for t, d in self.chunks if t >= ts)
+
+    def close(self):
+        self.stop.set()
+        if self.sock:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+        if self.thread:
+            self.thread.join(timeout=2)
+
+
+def flash_one(bin_path, args):
+    cmd = [sys.executable, str(Path(__file__).parent / "fast_flash.py"),
+           str(bin_path),
+           "--target", args.target,
+           "--pack", args.pack,
+           "--flm", "M5531_AP_2M.FLM",
+           "--frequency", str(args.frequency),
+           "--dormant",
+           "--host", args.host,
+           "--base", args.base]
+    # Stream output so we know when fast_flash reset+resumed the
+    # target ("programmed, verified, target running"): UART bytes
+    # before that belong to the previous image, which keeps running
+    # until the debug session halts it well into the flash.
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    lines, resumed_at = [], None
+    deadline = time.monotonic() + args.flash_timeout
+    try:
+        for line in proc.stdout:
+            lines.append(line.rstrip())
+            if "target running" in line:
+                resumed_at = time.monotonic()
+            if time.monotonic() > deadline:
+                proc.kill()
+                return False, f"flash timed out after {args.flash_timeout}s", None
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return False, "flash process did not exit", None
+    return proc.returncode == 0, "\n".join(lines[-5:]), resumed_at
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--artifacts-dir", required=True,
+                    help="root of the downloaded firmware-artifacts tree")
+    ap.add_argument("--pack", required=True, help="NuMicroM55_DFP .pack")
+    ap.add_argument("--context", default="llvm",
+                    choices=list(CONTEXT_DIRS))
+    ap.add_argument("--project-filter", default="",
+                    help="only images whose path contains this text")
+    ap.add_argument("--shard-index", type=int, default=0)
+    ap.add_argument("--shard-count", type=int, default=1)
+    ap.add_argument("--limit", type=int, default=0,
+                    help="max images to test (0 = all in shard)")
+    ap.add_argument("--run-seconds", type=float, default=10.0,
+                    help="UART capture window after flashing each image")
+    ap.add_argument("--host", default=os.environ.get("DAPLINK_HOST",
+                                                     "100.100.67.5"))
+    ap.add_argument("--uart-port", type=int, default=1234)
+    ap.add_argument("--target", default="m5531h2ljae")
+    ap.add_argument("--base", default="0x100000")
+    ap.add_argument("--frequency", type=int, default=2000000)
+    ap.add_argument("--flash-timeout", type=int, default=300)
+    ap.add_argument("--results-json", default="deploy-results.json")
+    ap.add_argument("--summary-md", default="deploy-summary.md")
+    ap.add_argument("--include-special", action="store_true",
+                    help="also flash special images (LDROM/Secure/"
+                         "NonSecure/NuBL/XOM/Loader); default: skip "
+                         "them, they can lock up the target")
+    ap.add_argument("--list-only", action="store_true",
+                    help="print the selected images and exit (no board)")
+    args = ap.parse_args()
+
+    root = Path(args.artifacts_dir).resolve()
+    bins = discover(root, args.context, args.project_filter)
+    total_found = len(bins)
+    bins = [b for i, b in enumerate(bins)
+            if i % args.shard_count == args.shard_index]
+    if args.limit:
+        bins = bins[:args.limit]
+    n_special = sum(1 for b in bins
+                    if SPECIAL_RE.search(str(b.relative_to(root))))
+    print(f"found {total_found} image(s) for context={args.context}"
+          f"{' filter=' + args.project_filter if args.project_filter else ''}"
+          f"; shard {args.shard_index}/{args.shard_count}"
+          f" -> testing {len(bins)}"
+          f" ({n_special} special"
+          f"{' included' if args.include_special else ' skipped'})",
+          flush=True)
+    if args.list_only:
+        for b in bins:
+            rel = str(b.relative_to(root))
+            tag = ""
+            if SPECIAL_RE.search(rel):
+                tag = " [special]" if args.include_special \
+                    else " [skipped-special]"
+            print(rel + tag)
+        return 0
+    if not bins:
+        print("no images selected", flush=True)
+        return 1
+
+    results = []
+    # One persistent UART connection for the whole batch: reconnecting
+    # per image makes the bridge replay buffered output from the
+    # previous image into the next one's capture.
+    uart = UartCapture(args.host, args.uart_port)
+    try:
+        uart.start()
+    except OSError as exc:
+        print(f"cannot connect to TCP2UART {args.host}:{args.uart_port}: {exc}")
+        return 1
+    t_batch = time.monotonic()
+    for idx, bin_path in enumerate(bins, 1):
+        rel = str(bin_path.relative_to(root))
+        size = bin_path.stat().st_size
+        special = bool(SPECIAL_RE.search(rel))
+        print(f"\n=== [{idx}/{len(bins)}] {rel} ({size} bytes"
+              f"{', special image' if special else ''}) ===", flush=True)
+        rec = {"path": rel, "size": size, "special": special}
+        if special and not args.include_special:
+            rec.update(status="skipped-special",
+                       detail="special image (not a standalone APROM "
+                              "program); skipped by default, use "
+                              "--include-special to flash")
+            print(f"--- skipped-special: {rec['detail']}", flush=True)
+            results.append(rec)
+            continue
+        if size == 0 or size > APROM_SIZE:
+            rec.update(status="skipped",
+                       detail=f"size {size} outside APROM 2 MB")
+            print(f"--- skipped: {rec['detail']}", flush=True)
+            results.append(rec)
+            continue
+
+        t_flash = time.monotonic()
+        ok, tail, resumed_at = flash_one(bin_path, args)
+        rec["flash_seconds"] = round(time.monotonic() - t_flash, 1)
+        if not ok:
+            rec.update(status="flash-fail", detail=tail)
+            print(f"--- flash-fail after {rec['flash_seconds']}s\n{tail}",
+                  flush=True)
+            results.append(rec)
+            continue
+        # Keep UART from just before the target was resumed (boot
+        # print can precede fast_flash exit by seconds while the
+        # session closes over a high-latency link), then run the
+        # full window.
+        cutoff = (resumed_at - 2.0) if resumed_at else t_flash
+        time.sleep(args.run_seconds)
+        data = uart.bytes_since(cutoff)
+        if not data.strip():
+            # Bridge/link delivery can lag the print; short grace.
+            time.sleep(5.0)
+            data = uart.bytes_since(cutoff)
+        text = data.decode(errors="replace")
+        rec["uart_bytes"] = len(data)
+        rec["uart"] = text
+        rec["status"] = "ok" if data.strip() else "no-uart"
+        print(f"--- UART ({len(data)} bytes, {args.run_seconds:.0f}s window)"
+              f" [{rec['status']}]:", flush=True)
+        print(text if text.strip() else "(no output)", flush=True)
+        results.append(rec)
+
+    uart.close()
+    elapsed = time.monotonic() - t_batch
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    print(f"\n=== batch done: {len(results)} image(s) in {elapsed:.0f}s; "
+          + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
+          flush=True)
+
+    Path(args.results_json).write_text(json.dumps(
+        {"context": args.context, "shard_index": args.shard_index,
+         "shard_count": args.shard_count, "elapsed_seconds": round(elapsed),
+         "counts": counts, "results": results}, indent=1))
+
+    lines = [f"## M5531 deploy results (context={args.context}, "
+             f"shard {args.shard_index}/{args.shard_count})", "",
+             f"{len(results)} image(s) in {elapsed:.0f}s: "
+             + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
+             "", "| status | image | UART bytes |", "|---|---|---|"]
+    for r in results:
+        lines.append(f"| {r['status']}{' (special)' if r['special'] else ''}"
+                     f" | `{r['path']}` | {r.get('uart_bytes', '-')} |")
+    lines += ["", "### UART output per image", ""]
+    for r in results:
+        lines += [f"#### {r['path']} [{r['status']}]", "```",
+                  (r.get("uart") or r.get("detail") or "(no output)").strip()
+                  or "(no output)", "```", ""]
+    Path(args.summary_md).write_text("\n".join(lines))
+    print(f"wrote {args.results_json} and {args.summary_md}", flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

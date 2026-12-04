@@ -933,7 +933,6 @@ static void _mqtt_recv_process(void *pv)
     uint32_t ping_tick_remaining = 0;
     uint32_t ping_transmitted = 0;
     uint32_t recv_timeout;//clyu
-    uint32_t err_cnt = 0, retry;
 
     if (info->keep_alive_secs)
     {
@@ -974,8 +973,8 @@ static void _mqtt_recv_process(void *pv)
             err = MQTT_TCP_ERROR_CLOSED;
         }
 
-        TRACE("mqtt recv process, recv err:%d, %s, buf: %x, Heapsize %d", err, mqtt_tcp_error_to_string(err)
-              , buf, xPortGetFreeHeapSize());
+        TRACE("mqtt recv process, recv err:%d, %s, buf: %p, Heapsize %d", err, mqtt_tcp_error_to_string(err)
+              , (void *) buf, xPortGetFreeHeapSize());
 
         if (err)
         {

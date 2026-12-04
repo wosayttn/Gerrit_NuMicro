@@ -408,6 +408,7 @@ netif_add(struct netif *netif,
         }
       }
     } while (netif2 != NULL);
+    (void) num_netifs;
   }
   if (netif->num == 254) {
     netif_num = 0;

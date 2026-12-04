@@ -556,6 +556,47 @@ __NO_RETURN void Reset_Handler(void)
 #endif  // (NVT_DCACHE_ON == 1)
 
     Reset_Handler_PreInit();
+#if defined(__clang__) && !defined(__ARMCC_VERSION)
+    /* Picolibc _start only copies .data and zeroes .bss.
+     * Process CMSIS copy/zero tables so ITCM, DTCM (including DTCM.VTOR),
+     * NonCacheable, and LPSRAM sections are also initialized.
+     */
+    {
+        typedef struct
+        {
+            uint32_t const *src;
+            uint32_t       *dest;
+            uint32_t        wlen;
+        } __copy_table_t;
+
+        typedef struct
+        {
+            uint32_t *dest;
+            uint32_t  wlen;
+        } __zero_table_t;
+
+        extern const __copy_table_t __copy_table_start__;
+        extern const __copy_table_t __copy_table_end__;
+        extern const __zero_table_t __zero_table_start__;
+        extern const __zero_table_t __zero_table_end__;
+
+        for (__copy_table_t const *pTable = &__copy_table_start__; pTable < &__copy_table_end__; ++pTable)
+        {
+            for (uint32_t i = 0U; i < pTable->wlen; ++i)
+            {
+                pTable->dest[i] = pTable->src[i];
+            }
+        }
+
+        for (__zero_table_t const *pTable = &__zero_table_start__; pTable < &__zero_table_end__; ++pTable)
+        {
+            for (uint32_t i = 0U; i < pTable->wlen; ++i)
+            {
+                pTable->dest[i] = 0U;
+            }
+        }
+    }
+#endif
     /* All global variables will be initialized by __PROGRAM_START,
      * therefore any global variables assignment will be overwritten after __PROGRAM_START.
      */

@@ -45,27 +45,47 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: ./XOMLib_Code.scf
       for-compiler: AC6
     - script: ./XOMLib_Code.ld
       for-compiler: GCC
+    - script: ./XOMLib_Code.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
         - file: ../../../../../Library/Device/Nuvoton/M5531/Source/startup_M5531.c
+          optimize: size
         - file: ../../../../../Library/Device/Nuvoton/M5531/Source/system_M5531.c
+          optimize: size
 
     - group: Library
       files:
         - file: ../../../../../Library/StdDriver/src/retarget.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/clk.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/sys.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/uart.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/fmc.c
+          optimize: size
     - group: User
       files:
         - file: ../../main.c
+          optimize: size
         - file: ../../xom.c
           optimize: none
           misc:
@@ -73,5 +93,8 @@ project:
               C:
                 - -mexecute-only
             - for-compiler: GCC
+              C:
+                - -mpure-code
+            - for-compiler: CLANG
               C:
                 - -mpure-code

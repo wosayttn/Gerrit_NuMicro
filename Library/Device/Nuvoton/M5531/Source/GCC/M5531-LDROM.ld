@@ -71,8 +71,6 @@ MEMORY
  *   Reset_Handler : Entry of reset handler
  *
  * It defines following symbols, which code can use without definition:
- *   __exidx_start
- *   __exidx_end
  *   __copy_table_start__
  *   __copy_table_end__
  *   __zero_table_start__
@@ -134,33 +132,19 @@ SECTIONS
     . = ALIGN(8);
   } >FLASH
 
-  .rel.dyn : {
-    . = ALIGN(8);
-    __rel_dyn_start = .;
-    *(.rel*)
-    __rel_dyn_end = .;
-    . = ALIGN(8);
-   } > FLASH
-
-   .dynsym : {
-     . = ALIGN(8);
-     __dynsym_start = .;
-     *(.dynsym)
-     __dynsym_end = .;
-     . = ALIGN(8);
-    } > FLASH
-
-  .ARM.extab :
+  /* LDROM is a static 8 KiB bootloader: there are no dynamic relocations
+     or dynamic symbols, so the .rel.dyn/.dynsym output sections used to
+     sit here were always empty (yet still printed "will not fit" errors
+     once the region was full). They are removed.
+     The .ARM.exidx/.ARM.extab unwind tables are likewise unused: nothing
+     in this bare-metal C image unwinds the stack (__exidx_start /
+     __exidx_end are not referenced anywhere), so discard them instead of
+     spending Flash on them (same approach as M5531_FLH.ld). */
+  /DISCARD/ :
   {
-    *(.ARM.extab* .gnu.linkonce.armextab.*)
-  } > FLASH
-
-  .ARM.exidx :
-  {
-    __exidx_start = .;
     *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-    __exidx_end = .;
-  } > FLASH
+    *(.ARM.extab* .gnu.linkonce.armextab.*)
+  }
 
   .zero.table :
   {
@@ -193,7 +177,7 @@ SECTIONS
     LONG ((__itcm_text_end__ - __itcm_text_start__ ) / 4)
     
     /* Section to be copied - part 3: RW data for DTCM */
-    LONG (__esram_data)
+    LONG (LOADADDR(.dtcm.init))
     LONG (__dtcm_init_start__)
     LONG ((__dtcm_init_end__ - __dtcm_init_start__ ) / 4)
 
@@ -201,6 +185,11 @@ SECTIONS
     LONG (__edtcm_init_data)
     LONG (__sram_noncacheable_init_start__)
     LONG ((__sram_noncacheable_init_end__ - __sram_noncacheable_init_start__) / 4)
+
+    /* Section to be copied - part 5: GOT for SRAM (see .got above) */
+    LONG (LOADADDR(.got))
+    LONG (ADDR(.got))
+    LONG (SIZEOF(.got) / 4)
 
     __copy_table_end__ = .;
   } > FLASH
@@ -226,6 +215,10 @@ SECTIONS
   .data : AT(__eitcm)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -254,9 +247,11 @@ SECTIONS
     . = ALIGN(4);
     /* All data end */
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __eitcm);
   } > SRAM
   
-  .sram :
+  .sram (NOLOAD) :
   {
     . = ALIGN(16);
     *(.bss.tensor_arena)
@@ -266,16 +261,65 @@ SECTIONS
   {
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
   } > SRAM AT > SRAM
 
+  /* .noinit: variables that must not be initialised (e.g. CCAP frame buffers).
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
+  } > SRAM
+
   __esram_data = __eitcm + (__data_end__ - __data_start__);
+
+  /* TLS (picolibc errno etc.) and GOT: explicit .tdata/.tbss/.got in SRAM.
+     As orphans ld.lld gives them LMA = VMA (SRAM), so llvm-objcopy -O binary
+     spans the whole Flash-to-SRAM gap and the .bin balloons to hundreds of MB.
+     __tls_base must point at the TLS block (ADDR(.tdata)), not at .data. */
+  .tdata : AT(__esram_data)
+  {
+    . = ALIGN(4);
+    *(.tdata)
+    *(.tdata.*)
+    *(.gnu.linkonce.td.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tdata_source = LOADADDR(.tdata));
+  PROVIDE(__tdata_size = SIZEOF(.tdata));
+  .tbss :
+  {
+    . = ALIGN(4);
+    *(.tbss)
+    *(.tbss.*)
+    *(.gnu.linkonce.tb.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tls_base = ADDR(.tdata));
+  PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+  PROVIDE(__tbss_size = SIZEOF(.tbss));
+
+  /* .got: ld.lld emits a GOT for TLS/GOT relocations (e.g. picolibc rand()
+     initialised TLS). Define it explicitly so the AT chain accounts for it,
+     and copy it from Flash at boot (see .copy.table part below). */
+  .got : AT(__esram_data + SIZEOF(.tdata))
+  {
+    . = ALIGN(4);
+    *(.got)
+    . = ALIGN(4);
+  } > SRAM
+
   
-  .dtcm.init : AT (__esram_data)
+  .dtcm.init : AT (__esram_data + SIZEOF(.tdata) + SIZEOF(.got))
   {
     . = ALIGN(4);
     __dtcm_init_start__ = .;
@@ -294,7 +338,7 @@ SECTIONS
     __dtcm_zi_end__ = .;
   } > DTCM AT > DTCM
 
-  __edtcm_init_data = __esram_data + (__dtcm_init_end__ - __dtcm_init_start__);
+  __edtcm_init_data = __esram_data + SIZEOF(.tdata) + SIZEOF(.got) + (__dtcm_init_end__ - __dtcm_init_start__);
   
   .NonCacheable.Init : AT (__edtcm_init_data)
   {
@@ -333,17 +377,23 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > SRAM
 
   .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > DTCM
-  PROVIDE(__stack = __StackTop);
 
   /* Because stack placed in DTCM, cannot check if data + heap + stack exceeds SRAM limit */
   /*ASSERT(__StackLimit >= __HeapLimit, "region SRAM overflowed with stack")*/

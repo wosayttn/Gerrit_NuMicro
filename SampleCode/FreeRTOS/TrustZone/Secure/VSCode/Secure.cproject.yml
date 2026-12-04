@@ -51,11 +51,25 @@ project:
             - -Wl,--out-implib="../../CMSELib/nsclib_gcc.o"
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--cmse-implib
+            - -Wl,--out-implib="../../CMSELib/nsclib_gcc.o"
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: ../Keil/Secure.scf
       for-compiler: AC6
     - script: ../GCC/M5531_s.ld
       for-compiler: GCC
+    - script: ../GCC/M5531_s.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:

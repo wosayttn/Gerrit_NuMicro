@@ -199,7 +199,7 @@ uint32_t __subscribe_upcall(_S_MQTT_SUBSCRIBE_INFO *sinfo, uint32_t qos, uint32_
     return 1;
 }
 
-static const char *flespi_ca_certificate =
+static const char *flespi_ca_certificate __attribute__((unused)) =
     "-----BEGIN CERTIFICATE-----\n"
     "MIIDdTCCAl2gAwIBAgILBAAAAAABFUtaw5QwDQYJKoZIhvcNAQEFBQAwVzELMAkG\n"
     "A1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExEDAOBgNVBAsTB1Jv\n"
@@ -255,11 +255,10 @@ static void __mqtt_test(void *pv)
 }
 #elif 1//SSL without CA
 //FlespiToken is for testing only; users must obtain a unique token. https://flespi.com/
-static const _S_MQTT_COMMON mc = {8883, "mqtt.flespi.io", 1, "FlespiToken pJad9nrl7PtYbprccjrDbldYmEzPia4thANDYPB8JLtPDv1e3p0GtvhqPWYz6t4P", 0};
+static const _S_MQTT_COMMON mc = {8883, "mqtt.flespi.io", 1, "FlespiToken pJad9nrl7PtYbprccjrDbldYmEzPia4thANDYPB8JLtPDv1e3p0GtvhqPWYz6t4P", {0}};
 static void __mqtt_test(void *pv)
 {
     tls_configuration_t *conf = lwip_tls_new_conf(TLS_AUTH_SSL_VERIFY_NONE, ENDNODE_CLIENT);
-    tls_context_t *ssl; //clyu
 
     // Create mutex for MQTT operations
     mqtt_mutex = xSemaphoreCreateMutex();

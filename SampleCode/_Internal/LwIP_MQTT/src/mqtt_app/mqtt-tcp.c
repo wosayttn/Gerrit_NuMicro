@@ -487,7 +487,7 @@ static struct netconn *__connect(const char *hostname, uint32_t port_no, _E_MQTT
     {
         while ((err = netconn_gethostbyname(hostname, &ip)) != ERR_OK)
         {
-            TRACE("Could not resolve hostname:%s to ip, retry:%d, err:%d, ip:%x", hostname, retry, err, ip.addr);
+            TRACE("Could not resolve hostname:%s to ip, retry:%d, err:%d, ip:%x", hostname, retry, err, (unsigned int) ip.addr);
 
             if (--retry == 0)
             {

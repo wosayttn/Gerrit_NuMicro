@@ -8,6 +8,7 @@
  * @copyright (C) 2023 Nuvoton Technology Corp. All rights reserved.
  *****************************************************************************/
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include "NuMicro.h"
 
@@ -15,6 +16,30 @@
 /* Empty function to reduce code size for GCC */
 void ProcessHardFault(uint32_t *pu32StackFrame) {}
 #endif
+
+#ifdef __PICOLIBC__
+/* LDROM runs from 8 KiB of Flash. picolibc's default printf (vfprintf)
+   pulls in the double-precision Ryu dtoa engine (~4 KiB), which does not
+   fit in LDROM. All output in this file is integer-only, so print through
+   the integer-only __i_vfprintf variant instead. Do NOT use %f/%e/%g/%a
+   here: the integer variant does not implement floating-point formats.
+   (newlib, used by GCC, provides iprintf natively; AC6's library does
+   not, so iprintf maps back to printf there.) */
+__attribute__((format(printf, 1, 2)))
+int iprintf(const char *fmt, ...)
+{
+    va_list ap;
+    int ret;
+    va_start(ap, fmt);
+    ret = __i_vfprintf(stdout, fmt, ap);
+    va_end(ap);
+    return ret;
+}
+#elif defined(__ARMCC_VERSION)
+/* AC6's C library has no integer-only printf: use the full printf. */
+#define iprintf printf
+#endif
+/* newlib (GCC) provides iprintf natively: nothing to define. */
 
 void SYS_Init(void)
 {
@@ -63,9 +88,9 @@ int main(void)
 
     */
 
-    printf("\nVECMAP: 0x%08X\n", FMC_GetVECMAP());
-    printf("PC    : 0x%08X\n", __PC());
-    printf("Press any key to Boot from 0x100000.\n");
+    iprintf("\nVECMAP: 0x%08X\n", FMC_GetVECMAP());
+    iprintf("PC    : 0x%08X\n", __PC());
+    iprintf("Press any key to Boot from 0x100000.\n");
     getchar();
     SYS_UnlockReg();    /* Unlock protected registers */
     FMC_Open();         /* Enable FMC ISP function */
@@ -73,18 +98,18 @@ int main(void)
 
     if (g_FMC_i32ErrCode != 0)
     {
-        printf("FMC_SetVectorPageAddr failed !\n");
+        iprintf("FMC_SetVectorPageAddr failed !\n");
         goto lexit;
     }
 
     /* Use reset CPU only or reset system to reset to new vector page */
 #if 0
-    printf("SYS_ResetCPU\n");
+    iprintf("SYS_ResetCPU\n");
     UART_WAIT_TX_EMPTY(DEBUG_PORT);
     /* Reset CPU only to reset to new vector page */
     SYS_ResetCPU();
 #else
-    printf("NVIC_SystemReset\n");
+    iprintf("NVIC_SystemReset\n");
     UART_WAIT_TX_EMPTY(DEBUG_PORT);
     /* Reset System to reset to new vector page. */
     NVIC_SystemReset();

@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""Fast flash for NuMicro targets via Wi-Fi DAPLink over high-latency links.
+
+Why: the M2L31 FLM page size is 128 bytes, so pyOCD's FileProgrammer
+makes ~550 DAP round trips for a 7 KB image. Over a Tailscale DERP
+relay (~235 ms RTT) that is ~130 s. The FLM ProgramPage implementation
+loops over an arbitrary size in 4-byte words, so this script:
+
+  * loads the official FLM algorithm into SRAM once,
+  * writes the whole image into a large SRAM buffer with block writes,
+  * calls Init / EraseSector (per 4 KB sector) / ProgramPage (one call
+    per 32 KB chunk) / Verify / UnInit,
+  * counts DAP round trips and reports them.
+
+Board firmware and target are unchanged; only the host flow differs.
+Expected round trips for a 7 KB image: well under 100.
+
+Usage:
+  fast_flash.py <file.bin> --pack NuMicroM23.pack [--target m2l31kidae]
+                [--base 0x0] [--host 100.100.67.5] [--dry-run]
+
+--dry-run loads the algorithm into SRAM and reads it back, reads PDID,
+and reports the estimated round trips. It does not erase or program.
+"""
+import argparse
+import io
+import struct
+import time
+import zipfile
+
+from elaphurelink_pyocd import (LED_ERASE, LED_IDLE, LED_PROGRAM,
+                                LED_VERIFY, ElaphureLinkInterface,
+                                make_probe)
+from pyocd.core.memory_map import RamRegion
+from pyocd.core.session import Session
+from pyocd.target.pack.flash_algo import PackFlashAlgo
+
+CHUNK = 32768
+
+
+class CountingInterface:
+    """Wrap the DAP interface to count round trips (write+read pairs)."""
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.writes = 0
+        self.reads = 0
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def write(self, data):
+        self.writes += 1
+        return self._inner.write(data)
+
+    def read(self):
+        self.reads += 1
+        return self._inner.read()
+
+
+def load_algo(pack_path, flm_name, ram_start, ram_size):
+    with zipfile.ZipFile(pack_path) as z:
+        names = [n for n in z.namelist() if n.endswith(flm_name)]
+        if not names:
+            raise SystemExit(f"{flm_name} not found in {pack_path}")
+        algo = PackFlashAlgo(io.BytesIO(z.read(names[0])))
+    layout = algo.get_pyocd_flash_algo(
+        CHUNK, RamRegion(start=ram_start, length=ram_size))
+    # get_pyocd_flash_algo does not expose Verify; derive its entry PC
+    # the same way (BKPT header 4 bytes + symbol offset, Thumb bit).
+    if "Verify" in algo.symbols:
+        layout["pc_verify"] = (layout["load_address"] + 4
+                               + algo.symbols["Verify"]) | 1
+    # Sector size from the FLM flash info (M5531: 8 KB, M2L31: 4 KB);
+    # erasing in smaller steps wastes one algo call per extra sector.
+    layout["sector_size"] = algo.sector_sizes[0][1] \
+        if algo.sector_sizes else 4096
+    return algo, layout
+
+
+def call_algo(target, layout, entry_pc, args):
+    """Call an FLM function; return r0. LR points at the BKPT header."""
+    regs = ["r0", "r1", "r2", "r3"][:len(args)] + ["sp", "lr", "pc", "xpsr"]
+    vals = list(args) + [
+        layout["begin_stack"],
+        layout["load_address"] | 1,   # BKPT header, Thumb
+        entry_pc,
+        0x01000000,                   # xPSR Thumb bit
+    ]
+    target.write_core_registers_raw(regs, vals)
+    target.resume()
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        if str(target.get_state()).endswith("HALTED"):
+            return target.read_core_register("r0")
+        # Each poll is a DAP round trip (~235 ms over DERP); polling
+        # faster than the link RTT only queues extra round trips.
+        time.sleep(0.05)
+    raise TimeoutError(f"algo call pc=0x{entry_pc:08x} did not halt")
+
+
+def core_unusable_reason(target):
+    """Return why core discovery failed, or None if the core is usable.
+
+    When the attached chip does not match --target (e.g. the M2L31
+    deploy running while an M5531 is wired up), session.open() can
+    still succeed: the DP answers, but SCS creation faults and the
+    selected core has no register map. Without this check the first
+    call_algo() dies with a raw KeyError traceback
+    ("register r0 not available in this CPU").
+
+    The reliable discriminator is core register access, not PDID/SCS
+    reads: a healthy M5531 occasionally faults PDID/SCS reads yet
+    flashes fine, but its core registers are always readable. A
+    mismatched target fails here before anything is erased.
+    """
+    problem = None
+    core = getattr(target, "selected_core", None)
+    if core is None:
+        problem = "no core discovered"
+    else:
+        # NOTE: pyOCD check_reg_list() takes register *indices*, not
+        # names; passing names always raises KeyError ("register r0
+        # not available") even on a healthy core. Check by_name.
+        by_name = core.core_registers.by_name
+        missing = [r for r in ("r0", "sp", "lr", "pc", "xpsr")
+                   if r not in by_name]
+        if missing:
+            problem = f"core register map incomplete (missing {missing})"
+        else:
+            try:
+                target.halt()
+                target.read_core_register("r0")
+            except Exception as exc:
+                problem = f"core registers unreadable ({exc})"
+    return problem
+
+
+def _swj_packet(length, bits):
+    packet = bytearray([0x12, 0 if length == 256 else length])
+    for _ in range((length + 7) // 8):
+        packet.append(bits & 0xFF)
+        bits >>= 8
+    return bytes(packet)
+
+
+def segger_wake(host, dormant):
+    """SEGGER-style recovery for a target stuck in reset loop.
+
+    M5531 with no bootable APROM0 image cycles reset->boot->invalid->
+    lockup and the DP answers WAIT/No ACK (SEGGER KB: Nuvoton
+    M5531). Their fallback: power down the DP, pulse pin reset, then
+    retry with increasing delay (83 ms + 10 ms steps, 10 tries).
+    Best-effort only: never raises, returns True if DP IDCODE reads
+    back with ACK OK.
+    """
+    iface = ElaphureLinkInterface(host)
+    try:
+        iface.open()
+        iface.raw_command(bytes([0x02, 0x01]))  # DAP_Connect SWD
+        iface.raw_command(bytes([0x11]) + struct.pack("<I", 2000000))
+        if dormant:
+            for length, bits in [(51, 0xFFFFFFFFFFFFFF),
+                                 (39, 0x33BBBBBA),
+                                 (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
+                                 (12, 0x01A0),
+                                 (51, 0xFFFFFFFFFFFFFF),
+                                 (2, 0)]:
+                iface.raw_command(_swj_packet(length, bits))
+        else:
+            for length, bits in [(51, 0xFFFFFFFFFFFFFF), (16, 0xE79E),
+                                 (51, 0xFFFFFFFFFFFFFF), (8, 0)]:
+                iface.raw_command(_swj_packet(length, bits))
+        # Read IDCODE first: a CTRL/STAT write as the first transfer
+        # after dormant activation answers protocol-error ACK on
+        # this target (verified on board); a read first avoids it.
+        iface.raw_command(bytes([0x05, 0x00, 0x01, 0x02]))
+        # DP CTRL/STAT write 0: clear CDBGPWRUPREQ/CSYSPWRUPREQ.
+        iface.raw_command(bytes([0x05, 0x00, 0x01, 0x04])
+                          + struct.pack("<I", 0))
+        # DAP_SWJ_Pins: assert nRESET (bit5) 10 ms, then release.
+        iface.raw_command(bytes([0x10, 0x00, 0x20])
+                          + struct.pack("<I", 10000))
+        iface.raw_command(bytes([0x10, 0x20, 0x20])
+                          + struct.pack("<I", 0))
+        for i in range(10):
+            time.sleep((83 + 10 * i) / 1000)
+            # Probe first: pin reset usually leaves the DP in SWD
+            # mode, and re-running dormant activation on a live DP
+            # knocks it back to dormant (verified on board). Only
+            # re-activate + request debug power if the probe fails.
+            resp = iface.raw_command(bytes([0x05, 0x00, 0x01, 0x02]))
+            if len(resp) >= 3 and resp[2] == 0b001:  # ACK OK
+                return True
+            if dormant:
+                for length, bits in [(51, 0xFFFFFFFFFFFFFF),
+                                     (39, 0x33BBBBBA),
+                                     (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
+                                     (12, 0x01A0),
+                                     (51, 0xFFFFFFFFFFFFFF),
+                                     (2, 0)]:
+                    iface.raw_command(_swj_packet(length, bits))
+            iface.raw_command(bytes([0x05, 0x00, 0x01, 0x04])
+                              + struct.pack("<I", 0x50000000))
+        return False
+    except Exception as exc:
+        print(f"warning: segger_wake failed ({exc})", flush=True)
+        return False
+    finally:
+        try:
+            iface.close()
+        except Exception:
+            pass
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("file")
+    ap.add_argument("--pack", required=True)
+    ap.add_argument("--flm", default="M2L31_AP_512.FLM")
+    ap.add_argument("--target", default="m2l31kidae")
+    ap.add_argument("--base", default="0x0")
+    ap.add_argument("--host", default=None)
+    ap.add_argument("--frequency", type=int, default=2000000,
+                    help="SWD clock in Hz (default 2000000); "
+                         "retries keep this clock, no downshift")
+    ap.add_argument("--connect-mode", default="halt",
+                    choices=["halt", "pre-reset", "under-reset", "attach"])
+    ap.add_argument("--dormant", action="store_true",
+                    help="ADIv6 targets (e.g. M5531): switch through "
+                         "dormant state (dap_swj_use_dormant). Required "
+                         "when the DP powers up dormant; without it the "
+                         "default DebugPortSetup sequence only sends "
+                         "JTAG-to-SWD and readdp fails with No ACK. "
+                         "Leave off for ADIv5 targets (M2L31).")
+    ap.add_argument("--connect-retries", type=int, default=5,
+                    help="session.open() attempts at the fixed SWD "
+                         "clock (default 5)")
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+    base = int(args.base, 0)
+    image = open(args.file, "rb").read()
+    if len(image) % 4:
+        image += b"\xff" * (4 - len(image) % 4)
+
+    t0 = time.monotonic()
+    marks = [("start", t0, 0)]
+    counter = None
+    rt_base = 0  # round trips from failed connect attempts
+
+    def mark(name):
+        marks.append((name, time.monotonic(), rt_base + counter.writes))
+
+    def led(phase):
+        # Board RGB LED phase indication; failures only warn
+        # (set_led_phase swallows exceptions), never fail flashing.
+        # CountingInterface passes this through via __getattr__.
+        # Flush pyOCD deferred transfers first: set_led_phase reads
+        # its own response inline, so an outstanding DAP response
+        # would be consumed as the LED reply and desync framing.
+        if session is not None:
+            try:
+                session.target.flush()
+            except Exception:
+                pass
+        counter.set_led_phase(phase)
+
+    # Connect with retries: M5531 (ADIv6) intermittently answers
+    # WAIT/FAULT/No ACK during DebugPortSetup/Start, especially right
+    # after power-up or a previous session. Recreate probe+session per
+    # attempt (a failed open can leave framing desynced), wait between
+    # attempts, always at the same SWD clock (no downshift). All
+    # attempts failing re-raises the last error; nothing is masked.
+    session = None
+    last_exc = None
+    for attempt in range(1, args.connect_retries + 1):
+        freq = args.frequency
+        probe = make_probe(host=args.host)
+        counter = CountingInterface(probe._link._interface)
+        probe._link._interface = counter
+        session = Session(probe, options={
+            "target_override": args.target,
+            "pack": args.pack,
+            "frequency": freq,
+            "connect_mode": args.connect_mode,
+            "dap_swj_use_dormant": args.dormant,
+        })
+        try:
+            session.open()
+            # session.open() can succeed with broken core discovery
+            # (DP answers, SCS faults, no register map) when the
+            # attached chip mismatches --target or the target is in
+            # a bad state. Treat that as a failed connect attempt so
+            # retries (fresh session) get a chance; a
+            # genuinely mismatched target fails every attempt and
+            # exits with a clear message below instead of a raw
+            # KeyError traceback from the first call_algo().
+            problem = core_unusable_reason(session.target)
+            if problem is not None:
+                raise ConnectionError(
+                    f"core discovery failed: {problem}")
+            if attempt > 1:
+                print(f"connected on attempt {attempt} "
+                      f"at {freq} Hz", flush=True)
+            break
+        except Exception as exc:
+            last_exc = exc
+            rt_base += counter.writes
+            print(f"connect attempt {attempt}/{args.connect_retries} "
+                  f"at {freq} Hz failed: {exc}", flush=True)
+            try:
+                session.close()
+            except Exception:
+                pass
+            session = None
+            if attempt < args.connect_retries:
+                # SEGGER-style recovery before retrying: DP power-down
+                # + pin reset + delayed IDCODE scan, for targets
+                # stuck in an APROM0 reset loop answering WAIT/No ACK.
+                woke = segger_wake(args.host, args.dormant)
+                print(f"segger_wake: DP {'responding' if woke else 'still silent'}",
+                      flush=True)
+                time.sleep(3)
+    if session is None:
+        if isinstance(last_exc, ConnectionError) and \
+                str(last_exc).startswith("core discovery failed"):
+            raise SystemExit(
+                f"error: cannot flash: {last_exc}. "
+                f"Check that the attached target matches "
+                f"--target {args.target}, is powered, and SWD "
+                "wiring (SWDIO/SWCLK/nRESET/GND) is correct. "
+                "Nothing was erased.")
+        raise last_exc
+    mark("session_open")
+    try:
+        target = session.target
+        from pyocd.core.memory_map import MemoryType
+        ram = target.memory_map.get_default_region_of_type(MemoryType.RAM) \
+            if hasattr(target.memory_map, "get_default_region_of_type") \
+            else None
+        ram_start, ram_size = 0x20000000, 0x2A000
+        if ram is not None:
+            ram_start, ram_size = ram.start, ram.length
+        algo, layout = load_algo(args.pack, args.flm, ram_start, ram_size)
+        try:
+            pdid = f"0x{target.read32(0x40000000):08x}"
+        except Exception as exc:  # informational only, never fatal
+            pdid = f"unreadable ({exc})"
+        print(f"target {target.part_number} PDID={pdid}", flush=True)
+        print(f"algo load=0x{layout['load_address']:08x} "
+              f"buffer=0x{layout['page_buffers'][0]:08x} "
+              f"page_size={algo.page_size} "
+              f"sector={layout['sector_size']}", flush=True)
+
+        target.halt()
+        # Load algorithm blob into SRAM. No readback: a corrupt algo
+        # load fails Init/ProgramPage/Verify below, and the final
+        # verify still guards the image. Saves ~3 round trips.
+        blob = b"".join(w.to_bytes(4, "little")
+                        for w in layout["instructions"])
+        target.write_memory_block8(layout["load_address"], list(blob))
+        print(f"algo loaded ({len(blob)} bytes)", flush=True)
+        mark("algo_load")
+
+        sector_size = layout["sector_size"]
+        first_sector = base - (base % sector_size)
+        sectors = list(range(first_sector, base + len(image), sector_size))
+        chunks = [(base + off, image[off:off + CHUNK])
+                  for off in range(0, len(image), CHUNK)]
+        est = len(sectors) + len(chunks) * 2 + 3
+        print(f"image {len(image)} bytes: {len(sectors)} sector erase(s), "
+              f"{len(chunks)} program chunk(s), ~{est} algo calls",
+              flush=True)
+        if args.dry_run:
+            print("dry-run: no erase/program performed", flush=True)
+        else:
+            buf = layout["page_buffers"][0]
+            led(LED_ERASE)
+            rc = call_algo(target, layout, layout["pc_init"],
+                           [base, 0, 0, layout["static_base"]])
+            assert rc == 0, f"Init rc={rc}"
+            mark("init")
+            for sector in sectors:
+                rc = call_algo(target, layout, layout["pc_erase_sector"],
+                               [sector])
+                assert rc == 0, f"EraseSector 0x{sector:x} rc={rc}"
+            mark("erase")
+            led(LED_PROGRAM)
+            # Verify each chunk with the FLM Verify() while the chunk
+            # is still in the SRAM buffer: one algo call instead of
+            # reading the whole image back over the link. FLM Verify
+            # returns addr+size on success, failing address otherwise.
+            # Falls back to readback if the FLM has no Verify symbol
+            # or the call errors.
+            use_flm_verify = "pc_verify" in layout
+            for addr, chunk in chunks:
+                target.write_memory_block8(buf, list(chunk))
+                rc = call_algo(target, layout, layout["pc_program_page"],
+                               [addr, len(chunk), buf])
+                assert rc == 0, f"ProgramPage 0x{addr:x} rc={rc}"
+                if use_flm_verify:
+                    try:
+                        rc = call_algo(target, layout, layout["pc_verify"],
+                                       [addr, len(chunk), buf])
+                    except Exception as exc:
+                        print(f"warning: FLM Verify failed ({exc}); "
+                              "falling back to readback verify",
+                              flush=True)
+                        use_flm_verify = False
+                    else:
+                        assert rc == addr + len(chunk), \
+                            f"Verify mismatch at 0x{rc:x}"
+            mark("program")
+            led(LED_VERIFY)
+            if use_flm_verify:
+                print("verified via FLM Verify", flush=True)
+            else:
+                data = bytes(target.read_memory_block8(base, len(image)))
+                assert data == image, "verify readback mismatch"
+                print("verified via readback", flush=True)
+            mark("verify")
+            rc = call_algo(target, layout, layout["pc_unInit"], [0])
+            assert rc == 0, f"UnInit rc={rc}"
+            target.reset_and_halt()
+            target.resume()
+            print("programmed, verified, target running", flush=True)
+    finally:
+        # Back to idle (off when MicroLink connected) on success,
+        # failure, and dry-run alike; then close.
+        led(LED_IDLE)
+        session.close()
+    mark("done")
+    phases = " ".join(
+        f"{name}={marks[i + 1][1] - t:.1f}s/{marks[i + 1][2] - rt}rt"
+        for i, (name, t, rt) in enumerate(marks[:-1]))
+    print(f"phases: {phases}")
+    print(f"round trips: writes={rt_base + counter.writes} "
+          f"reads={counter.reads} "
+          f"elapsed={time.monotonic()-t0:.1f}s")
+    print("FAST_FLASH_OK" if not args.dry_run else "DRY_RUN_OK")
+
+
+if __name__ == "__main__":
+    main()

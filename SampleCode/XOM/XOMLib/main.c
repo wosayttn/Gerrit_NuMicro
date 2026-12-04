@@ -102,11 +102,13 @@ int32_t main(void)
         4. Review xomlib.c and .\lib\xomlib.h to check all XOM function pointers are
            included correctly (Check function address in "[1] Test XOM" output).
            Copy XOMLib address definitions to xomlib.c manually.
-        5. Build XOMLib project to generate xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib.a(GCC/VSCode).
-           It includes function pointers for XOM.
-           The XOM library (xomlib.lib, xomlib.a and libXOMLib.a) and header (xomlib.h)
+        5. Build XOMLib project to generate xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib_<compiler>.a(GCC/VSCode).
+           It includes function pointers for XOM. One file is generated per compiler
+           (libXOMLib_GNUC.a, libXOMLib_LLVM.a, libXOMLib_ARMCLANG.a) because the XOM
+           function addresses differ per compiler; do not mix them.
+           The XOM library (xomlib.lib, xomlib.a and libXOMLib_<compiler>.a) and header (xomlib.h)
            are located at lib directory.
-        6. Pass xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib.a(GCC/VSCode) and xomlib.h to the users
+        6. Pass xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib_<compiler>.a(GCC/VSCode) and xomlib.h to the users
            who will call these functions in XOM (e.g. XOMLibDemo).
         7. Build XOMLibDemo_Bank0 and XOMLibDemo_Bank1 and download to each bank
            with "NuMicro ICP Programming Tool".

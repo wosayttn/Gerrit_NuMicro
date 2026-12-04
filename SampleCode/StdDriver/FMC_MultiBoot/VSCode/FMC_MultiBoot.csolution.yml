@@ -4,6 +4,7 @@ solution:
   select-compiler:
     - compiler: AC6@>=5.19.0
     - compiler: GCC@>=10.3.1
+    - compiler: CLANG@>=17.0.1
   build-types:
     - type: FMC_MultiBoot_0x100000    # build-type name, used in context with: .FMC_MultiBoot_0x100000
       optimize: balanced              # balanced optimization
@@ -29,6 +30,9 @@ solution:
       device: Nuvoton::M5531H2LJAE
     - type: GNUC
       compiler: GCC
+      device: Nuvoton::M5531H2LJAE
+    - type: LLVM
+      compiler: CLANG
       device: Nuvoton::M5531H2LJAE
   projects:
     - project: FMC_MultiBoot.cproject.yml

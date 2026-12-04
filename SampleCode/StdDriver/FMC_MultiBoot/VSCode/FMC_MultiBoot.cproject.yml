@@ -43,6 +43,16 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
     - setup: Options for FMC_MultiBoot_0x100000
       for-context: .FMC_MultiBoot_0x100000
       output:
@@ -59,6 +69,12 @@ project:
             - -Wl,--defsym="VECMAP_BASE=0x100000"
           C-CPP:
             - -Wmaybe-uninitialized
+            - -mno-unaligned-access
+        - for-compiler: CLANG
+          Link:
+            - -Wl,--defsym="VECMAP_BASE=0x100000"
+          C-CPP:
+            - -Wall
             - -mno-unaligned-access
     - setup: Options for FMC_MultiBoot_0x160000
       for-context: .FMC_MultiBoot_0x160000
@@ -77,6 +93,12 @@ project:
           C-CPP:
             - -Wmaybe-uninitialized
             - -mno-unaligned-access
+        - for-compiler: CLANG
+          Link:
+            - -Wl,--defsym="VECMAP_BASE=0x160000"
+          C-CPP:
+            - -Wall
+            - -mno-unaligned-access
     - setup: Options for FMC_MultiBoot_0x1C0000
       for-context: .FMC_MultiBoot_0x1C0000
       output:
@@ -93,6 +115,12 @@ project:
             - -Wl,--defsym="VECMAP_BASE=0x1C0000"
           C-CPP:
             - -Wmaybe-uninitialized
+            - -mno-unaligned-access
+        - for-compiler: CLANG
+          Link:
+            - -Wl,--defsym="VECMAP_BASE=0x1C0000"
+          C-CPP:
+            - -Wall
             - -mno-unaligned-access
     - setup: Options for FMC_MultiBoot_0x220000
       for-context: .FMC_MultiBoot_0x220000
@@ -111,6 +139,12 @@ project:
           C-CPP:
             - -Wmaybe-uninitialized
             - -mno-unaligned-access
+        - for-compiler: CLANG
+          Link:
+            - -Wl,--defsym="VECMAP_BASE=0x220000"
+          C-CPP:
+            - -Wall
+            - -mno-unaligned-access
     - setup: Options for FMC_MultiBoot_0x280000
       for-context: .FMC_MultiBoot_0x280000
       output:
@@ -127,6 +161,12 @@ project:
             - -Wl,--defsym="VECMAP_BASE=0x280000"
           C-CPP:
             - -Wmaybe-uninitialized
+            - -mno-unaligned-access
+        - for-compiler: CLANG
+          Link:
+            - -Wl,--defsym="VECMAP_BASE=0x280000"
+          C-CPP:
+            - -Wall
             - -mno-unaligned-access
     - setup: Options for FMC_MultiBoot_LDROM
       for-context: .FMC_MultiBoot_LDROM
@@ -149,11 +189,22 @@ project:
         - .FMC_MultiBoot_0x1C0000
         - .FMC_MultiBoot_0x220000
         - .FMC_MultiBoot_0x280000
+    - script: ./FMC_MultiBoot_APROM.ld
+      for-compiler: CLANG
+      for-context:
+        - .FMC_MultiBoot_0x100000
+        - .FMC_MultiBoot_0x160000
+        - .FMC_MultiBoot_0x1C0000
+        - .FMC_MultiBoot_0x220000
+        - .FMC_MultiBoot_0x280000
     - script: ../../../../Library/Device/Nuvoton/M5531/Source/ARM/M5531-LDROM.scf
       for-compiler: AC6
       for-context: .FMC_MultiBoot_LDROM
     - script: ../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531-LDROM.ld
       for-compiler: GCC
+      for-context: .FMC_MultiBoot_LDROM
+    - script: ../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531-LDROM.ld
+      for-compiler: CLANG
       for-context: .FMC_MultiBoot_LDROM
   groups:
     - group: Library

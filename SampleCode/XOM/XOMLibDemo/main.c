@@ -60,8 +60,8 @@ int32_t main(void)
         This sample code is used to show how to call XOM libary in dual bank.
 
         The XOM libary is build by XOMLib project.
-        Users need to add include path of xomlib.h and add object file xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib.a(GCC)
-        to using XOM library built by XOMLib project.
+        Users need to add include path of xomlib.h and add object file xomlib.lib(Keil)/xomlib.a(IAR)/libXOMLib_<compiler>.a(GCC/LLVM)
+        to using XOM library built by XOMLib project (use the file matching the demo's own compiler).
     */
 
     printf("+----------------------------------------+\n");

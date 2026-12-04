@@ -171,6 +171,10 @@ SECTIONS
   .data : AT(__eitcm)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -202,7 +206,7 @@ SECTIONS
 
   __edtcm_data = __etext + (__data_end__ - __data_start__);
 
-  .sram :
+  .sram (NOLOAD) :
   {
     . = ALIGN(16);
     *(.bss.tensor_arena)
@@ -211,16 +215,57 @@ SECTIONS
   .bss :
   {
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __eitcm);
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
   } > DTCM AT > DTCM
 
-  .heap (COPY) :
+
+  /* TLS (picolibc errno etc.): explicit .tdata/.tbss in DTCM, placed here in
+     address order (before .heap/.stack). As orphans ld.lld places .tbss after
+     .stack, and its region check then reports a region overflow. __tls_base
+     must point at the TLS block (ADDR(.tdata)), not at .data. */
+  .tdata : AT(__eitcm + (__data_end__ - __data_start__))
+  {
+    . = ALIGN(4);
+    *(.tdata)
+    *(.tdata.*)
+    *(.gnu.linkonce.td.*)
+    . = ALIGN(4);
+  } > DTCM
+  PROVIDE(__tdata_source = LOADADDR(.tdata));
+  PROVIDE(__tdata_size = SIZEOF(.tdata));
+  .tbss :
+  {
+    . = ALIGN(4);
+    *(.tbss)
+    *(.tbss.*)
+    *(.gnu.linkonce.tb.*)
+    . = ALIGN(4);
+  } > DTCM
+  PROVIDE(__tls_base = ADDR(.tdata));
+  PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+  PROVIDE(__tbss_size = SIZEOF(.tbss));
+
+  /* .noinit: variables that must not be initialised.
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
+  } > DTCM
+
+  .heap (NOLOAD) :
   {
     . = ALIGN(8);
     __end__ = .;
@@ -228,17 +273,23 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > DTCM
 
-  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (COPY) :
+  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > DTCM
-  PROVIDE(__stack = __StackTop);
 
   /* Check if data + heap + stack exceeds DTCM limit */
   ASSERT(__StackLimit >= __HeapLimit, "region DTCM overflowed with stack")
