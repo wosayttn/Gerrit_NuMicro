@@ -47,6 +47,10 @@ project:
           C-CPP:
             - -mno-unaligned-access
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C-CPP:
+            - -mno-unaligned-access
+            - -Wall
     - setup: Options for SDH_GNUC
       for-context: +SDH_GNUC
       processor: {fpu: dp, mve: fp, endian: little, trustzone: "off"}
@@ -71,6 +75,14 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+            - -Wl,-defsym=STACK_SIZE=0x1000 -Wl,-defsym=HEAP_SIZE=0x20000
+          Library: ["m"]
+        - for-compiler: CLANG
+          C: [-std=gnu11, -Wno-stringop-overflow]
+          C-CPP: [-mthumb, -masm-syntax-unified, -fmessage-length=0, -fsigned-char, -ffunction-sections, -fdata-sections, -Wmaybe-uninitialized, -mno-unaligned-access]
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,-defsym=STACK_SIZE=0x1000 -Wl,-defsym=HEAP_SIZE=0x20000
           Library: ["m"]
         - for-compiler: AC6
@@ -112,6 +124,10 @@ project:
           C-CPP:
             - -mno-unaligned-access
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C-CPP:
+            - -mno-unaligned-access
+            - -Wall
     - setup: Options for USBH_GNUC
       for-context: +USBH_GNUC
       processor: {fpu: dp, mve: fp, endian: little, trustzone: "off"}
@@ -138,6 +154,14 @@ project:
             - -Wl,--no-warn-rwx-segments
             - -Wl,-defsym=STACK_SIZE=0x1000 -Wl,-defsym=HEAP_SIZE=0x20000
           Library: ["m"]
+        - for-compiler: CLANG
+          C: [-std=gnu11, -Wno-stringop-overflow]
+          C-CPP: [-mthumb, -masm-syntax-unified, -fmessage-length=0, -fsigned-char, -ffunction-sections, -fdata-sections, -Wmaybe-uninitialized, -mno-unaligned-access]
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
+            - -Wl,-defsym=STACK_SIZE=0x1000 -Wl,-defsym=HEAP_SIZE=0x20000
+          Library: ["m"]
         - for-compiler: AC6
           C-CPP:
             - -mno-unaligned-access
@@ -148,6 +172,8 @@ project:
       for-compiler: AC6
     - script: ../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531.ld
       for-compiler: GCC
+    - script: ../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531.ld
+      for-compiler: CLANG
 
   groups:
     - group: CMSIS
@@ -180,6 +206,9 @@ project:
           C-CPP:
             - -w
         - for-compiler: GCC
+          C-CPP:
+            - -Wno-maybe-uninitialized
+        - for-compiler: CLANG
           C-CPP:
             - -Wno-maybe-uninitialized
       files:

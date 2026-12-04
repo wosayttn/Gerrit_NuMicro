@@ -51,6 +51,16 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
     - setup: Options for v1
       for-context: .v1
       output:
@@ -66,6 +76,8 @@ project:
       for-compiler: AC6
     - script: ./NuBL33.ld
       for-compiler: GCC
+    - script: ./NuBL33.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -86,11 +98,13 @@ project:
   executes:
     - execute: GenerateSignedImageV1
       for-context: .v1
-      run: python ../../../FwSign.py $input$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 0
+      run: python $input(0)$ $input(1)$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 0
       input:
+        - ../../FwSign.py
         - $bin()$
     - execute: GenerateSignedImageV2
       for-context: .v2
-      run: python ../../../FwSign.py $input$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 1
+      run: python $input(0)$ $input(1)$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 1
       input:
+        - ../../FwSign.py
         - $bin()$

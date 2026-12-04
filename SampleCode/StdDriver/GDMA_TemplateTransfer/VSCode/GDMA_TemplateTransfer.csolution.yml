@@ -4,6 +4,7 @@ solution:
   select-compiler:
     - compiler: AC6@>=5.19.0
     - compiler: GCC@>=10.3.1
+    - compiler: CLANG@>=17.0.1
   build-types:
     - type: Release         # build-type name, used in context with: .Release
       optimize: balanced    # balanced optimization (size, speed, balanced, none, debug)
@@ -14,6 +15,9 @@ solution:
       device: Nuvoton::M5531H2LJAE
     - type: GNUC
       compiler: GCC
+      device: Nuvoton::M5531H2LJAE
+    - type: LLVM
+      compiler: CLANG
       device: Nuvoton::M5531H2LJAE
   projects:
     - project: GDMA_TemplateTransfer.cproject.yml

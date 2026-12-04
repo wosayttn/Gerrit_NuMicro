@@ -50,9 +50,21 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: M5531_FirmwareUpdate.ld
       for-compiler: GCC
+    - script: M5531_FirmwareUpdate.ld
+      for-compiler: CLANG
     - script: M5531_FirmwareUpdate.scf
       for-compiler: AC6
   groups:

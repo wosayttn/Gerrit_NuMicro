@@ -44,11 +44,23 @@ project:
             - -mthumb -fmessage-length=0 -fsigned-char --specs=nano.specs --specs=nosys.specs
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: ../../../../../Library/Device/Nuvoton/M5531/Source/ARM/M5531-LDROM.scf
       for-compiler: AC6
     - script: ../../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531-LDROM.ld
       for-compiler: GCC
+    - script: ../../../../../Library/Device/Nuvoton/M5531/Source/GCC/M5531-LDROM.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -69,7 +81,6 @@ project:
   executes:
     - execute: Copy_Bin_File
       run: ${CMAKE_COMMAND} -E copy $input$ $output$
-      always:
       input:
         - $bin()$
       output:

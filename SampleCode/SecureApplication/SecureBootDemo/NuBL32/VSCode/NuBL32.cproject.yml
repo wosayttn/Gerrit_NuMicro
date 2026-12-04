@@ -49,11 +49,24 @@ project:
             - -Wl,--gc-sections,-Map="$elf()$.map"
             - -Wl,--no-warn-rwx-segments
             - -Wl,--out-implib="../lib/libNuBL32.a",--cmse-implib
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
+            - -Wall
+            - -mno-unaligned-access
+          Link:
+            - -mthumb
+            - -Wl,--gc-sections,-Map="$elf()$.map"
+            - -Wl,--out-implib="../lib/libNuBL32.a",--cmse-implib
   linker:
     - script: ./NuBL32.scf
       for-compiler: AC6
     - script: ./NuBL32.ld
       for-compiler: GCC
+    - script: ./NuBL32.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -78,6 +91,7 @@ project:
         - file: ../partition_M5531.h
   executes:
     - execute: GenerateSignedImage
-      run: python ../../../FwSign.py $input$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 0
+      run: python $input(0)$ $input(1)$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 0
       input:
+        - ../../FwSign.py
         - $bin()$

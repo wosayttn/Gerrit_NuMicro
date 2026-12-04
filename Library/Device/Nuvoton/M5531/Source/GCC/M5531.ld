@@ -256,6 +256,13 @@ SECTIONS
     __data_end__ = .;
   } > SRAM
 
+  /* Picolibc / LLVM CRT0 symbols */
+  PROVIDE(__data_start  = ADDR(.data));
+  PROVIDE(__data_source = LOADADDR(.data));
+  PROVIDE(__data_size   = __data_end__ - __data_start__);
+  PROVIDE(__tls_base    = ADDR(.data));
+  PROVIDE(__arm32_tls_tcb_offset = 8);
+
   .sram :
   {
     . = ALIGN(16);
@@ -272,6 +279,9 @@ SECTIONS
     . = ALIGN(4);
     __bss_end__ = .;
   } > SRAM AT > SRAM
+
+  PROVIDE(__bss_start = __bss_start__);
+  PROVIDE(__bss_size  = __bss_end__ - __bss_start__);
 
   __esram_data = __eitcm + (__data_end__ - __data_start__);
 
@@ -334,6 +344,9 @@ SECTIONS
     . = ALIGN(8);
     __HeapLimit = .;
   } > SRAM
+  PROVIDE(__heap_start = __end__);
+  PROVIDE(__heap_end   = __HeapLimit);
+  PROVIDE(__heap_size  = __HEAP_SIZE);
 
   .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (NOLOAD) :
   {
@@ -343,7 +356,8 @@ SECTIONS
     . = ALIGN(8);
     __StackTop = .;
   } > DTCM
-  PROVIDE(__stack = __StackTop);
+  PROVIDE(__stack       = __StackTop);
+  PROVIDE(__stack_limit = __StackLimit);
 
   /* Because stack placed in DTCM, cannot check if data + heap + stack exceeds SRAM limit */
   /*ASSERT(__StackLimit >= __HeapLimit, "region SRAM overflowed with stack")*/

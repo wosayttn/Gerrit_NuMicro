@@ -286,10 +286,38 @@ void RETARGET(_exit)(int return_code)
     for (;;) {}
 }
 
+#if defined(__PICOLIBC__)
+static int picolibc_putc(char c, FILE *file)
+{
+    (void)file;
+    stdout_putchar((int)(unsigned char)c);
+    return (int)(unsigned char)c;
+}
+
+static int picolibc_getc(FILE *file)
+{
+    int c;
+    (void)file;
+    c = stdin_getchar();
+#if (STDIN_ECHO != 0)
+    if (c != EOF)
+    {
+        stdout_putchar(c);
+    }
+#endif
+    return c;
+}
+
+static FILE __stdio = FDEV_SETUP_STREAM(picolibc_putc, picolibc_getc, NULL, _FDEV_SETUP_RW);
+FILE *const stdin   = &__stdio;
+FILE *const stdout  = &__stdio;
+FILE *const stderr  = &__stdio;
+#else
 int RETARGET(getchar)(void)
 {
     return ((int)stdin_getchar());
 }
+#endif
 
 #endif  // defined (OS_USE_SEMIHOSTING)
 #endif  // defined (__GNUC__) && !defined(__ARMCC_VERSION)

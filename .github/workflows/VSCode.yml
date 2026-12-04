@@ -30,7 +30,7 @@ jobs:
           vcpkg-downloads: "${{ github.workspace }}/.vcpkg/downloads"
 
       - name: Activate Arm tool license
-        uses: ARM-software/cmsis-actions/armlm@v1     
+        uses: ARM-software/cmsis-actions/armlm@v1
 
       - name: Activate & Build each csolution
         shell: bash
@@ -38,7 +38,7 @@ jobs:
           REPO_ROOT="$GITHUB_WORKSPACE"
           VSCODE_BUILD_SCRIPT="$REPO_ROOT/.github/MissUDad/VSCode/vcpkg_build.sh"
           VSCODE_BLACKLIST_CHECK_SCRIPT="$REPO_ROOT/.github/MissUDad/VSCode/vcpkg_blacklist_check.sh"
-          
+
           chmod +x "$VSCODE_BUILD_SCRIPT"
           chmod +x "$VSCODE_BLACKLIST_CHECK_SCRIPT"
 
@@ -101,7 +101,7 @@ jobs:
           mail-to-ms10: ${{ secrets.MAIL_TO_MS10 }}
           mail-to-ms20: ${{ secrets.MAIL_TO_MS20 }}
           mail-to-ms40: ${{ secrets.MAIL_TO_MS40 }}
-          mail-to-ms70: ${{ secrets.MAIL_TO_MS70 }}
+          mail-to-ms70: ${{ secrets.MAIL_TO }}
           default-mail-to: ${{ secrets.MAIL_TO }}
           workflow-name: ${{ github.workflow }}
           ref-name: ${{ github.ref_name }}
