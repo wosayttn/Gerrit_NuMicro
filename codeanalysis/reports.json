@@ -92,8 +92,8 @@
       "cppcheck": 0
     },
     "stage2": {
-      "status": "Pass",
-      "misra": 0,
+      "status": "Fail",
+      "misra": 54,
       "cppcheck": 0
     }
   },
