@@ -137,7 +137,7 @@ SECTIONS
   } > FLASH
 
   __start_NSC = .;
-  .gnu.sgstubs : 
+  .gnu.sgstubs . : 
   {
       . = ALIGN(4);
       *(.gnu.sgstubs.*)
@@ -185,9 +185,14 @@ SECTIONS
     LONG ((__itcm_text_end__ - __itcm_text_start__ ) / 4)
     
     /* Section to be copied - part 3: RW data for DTCM */
-    LONG (__esram_data)
+    LONG (LOADADDR(.dtcm.init))
     LONG (__dtcm_init_start__)
     LONG ((__dtcm_init_end__ - __dtcm_init_start__ ) / 4)
+
+    /* Section to be copied - part 4: GOT for SRAM (see .got above) */
+    LONG (LOADADDR(.got))
+    LONG (ADDR(.got))
+    LONG (SIZEOF(.got) / 4)
 
     __copy_table_end__ = .;
   } > FLASH
@@ -265,8 +270,45 @@ SECTIONS
   } > SRAM AT > SRAM
 
   __esram_data = __eitcm + (__data_end__ - __data_start__);
+
+  /* TLS (picolibc errno etc.) and GOT: explicit .tdata/.tbss/.got in SRAM.
+     As orphans ld.lld gives them LMA = VMA (SRAM), so llvm-objcopy -O binary
+     spans the whole Flash-to-SRAM gap and the .bin balloons to hundreds of MB.
+     __tls_base must point at the TLS block (ADDR(.tdata)), not at .data. */
+  .tdata : AT(__esram_data)
+  {
+    . = ALIGN(4);
+    *(.tdata)
+    *(.tdata.*)
+    *(.gnu.linkonce.td.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tdata_source = LOADADDR(.tdata));
+  PROVIDE(__tdata_size = SIZEOF(.tdata));
+  .tbss :
+  {
+    . = ALIGN(4);
+    *(.tbss)
+    *(.tbss.*)
+    *(.gnu.linkonce.tb.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tls_base = ADDR(.tdata));
+  PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+  PROVIDE(__tbss_size = SIZEOF(.tbss));
+
+  /* .got: ld.lld emits a GOT for TLS/GOT relocations (e.g. picolibc rand()
+     initialised TLS). Define it explicitly so the AT chain accounts for it,
+     and copy it from Flash at boot (see .copy.table part below). */
+  .got : AT(__esram_data + SIZEOF(.tdata))
+  {
+    . = ALIGN(4);
+    *(.got)
+    . = ALIGN(4);
+  } > SRAM
+
   
-  .dtcm.init : AT (__esram_data)
+  .dtcm.init : AT (__esram_data + SIZEOF(.tdata) + SIZEOF(.got))
   {
     . = ALIGN(4);
     __dtcm_init_start__ = .;
@@ -285,7 +327,7 @@ SECTIONS
     __dtcm_zi_end__ = .;
   } > DTCM AT > DTCM
 
-  __edtcm_init_data = __esram_data + (__dtcm_init_end__ - __dtcm_init_start__);
+  __edtcm_init_data = __esram_data + SIZEOF(.tdata) + SIZEOF(.got) + (__dtcm_init_end__ - __dtcm_init_start__);
   
   .lpsram (NOLOAD) :
   {
@@ -319,7 +361,7 @@ SECTIONS
   /* ARMv8-M stack sealing:
      to use ARMv8-M stack sealing uncomment '.stackseal' section
    */
-  .stackseal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) (COPY) :
+  .stackseal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackSeal = .;

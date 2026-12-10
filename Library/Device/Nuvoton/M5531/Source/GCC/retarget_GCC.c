@@ -312,6 +312,65 @@ static FILE __stdio = FDEV_SETUP_STREAM(picolibc_putc, picolibc_getc, NULL, _FDE
 FILE *const stdin   = &__stdio;
 FILE *const stdout  = &__stdio;
 FILE *const stderr  = &__stdio;
+
+/* Picolibc (LLVM Embedded Toolchain) refers to the POSIX file syscalls by
+   their plain names (open, close, read, write, lseek, unlink) - e.g. fopen()
+   needs open/close/lseek. Newlib/GCC uses the underscore forms above
+   (RETARGET(_open) etc.), and AC6/microlib needs neither, so these plain-name
+   stubs are picolibc-only. They are __WEAK so a project that really
+   implements file I/O overrides them, and they behave like the nosys stubs
+   the GCC builds get (fail with ENOSYS): there is no filesystem on this
+   target. Console I/O is unaffected - picolibc stdio (printf/puts) goes
+   through picolibc_putc/picolibc_getc above, not through write/read. */
+#include <fcntl.h>
+__WEAK int open(const char *path, int flags, ...)
+{
+    (void)path;
+    (void)flags;
+    errno = ENOSYS;
+    return -1;
+}
+
+__WEAK int close(int fd)
+{
+    (void)fd;
+    errno = ENOSYS;
+    return -1;
+}
+
+__WEAK ssize_t read(int fd, void *buf, size_t count)
+{
+    (void)fd;
+    (void)buf;
+    (void)count;
+    errno = ENOSYS;
+    return -1;
+}
+
+__WEAK ssize_t write(int fd, const void *buf, size_t count)
+{
+    (void)fd;
+    (void)buf;
+    (void)count;
+    errno = ENOSYS;
+    return -1;
+}
+
+__WEAK off_t lseek(int fd, off_t offset, int whence)
+{
+    (void)fd;
+    (void)offset;
+    (void)whence;
+    errno = ENOSYS;
+    return (off_t)-1;
+}
+
+__WEAK int unlink(const char *path)
+{
+    (void)path;
+    errno = ENOSYS;
+    return -1;
+}
 #else
 int RETARGET(getchar)(void)
 {

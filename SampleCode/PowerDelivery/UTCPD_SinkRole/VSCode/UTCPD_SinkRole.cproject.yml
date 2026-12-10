@@ -99,3 +99,5 @@ project:
           for-compiler: AC6
         - file: ../../../../Library/PowerDeliveryLib/libPD_SNK.a
           for-compiler: GCC
+        - file: ../../../../Library/PowerDeliveryLib/libPD_SNK.a
+          for-compiler: CLANG

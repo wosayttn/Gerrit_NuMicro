@@ -93,3 +93,5 @@ project:
           for-compiler: AC6
         - file: ../../../../Library/SmartcardLib/libSmartCardLib.a
           for-compiler: GCC
+        - file: ../../../../Library/SmartcardLib/libSmartCardLib.a
+          for-compiler: CLANG

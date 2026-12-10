@@ -81,6 +81,8 @@ project:
           for-compiler: AC6
         - file: ../../lib/libnsc.a
           for-compiler: GCC
+        - file: ../../lib/libnsc.a
+          for-compiler: CLANG
     - group: User
       files:
         - file: ../main_ns.c

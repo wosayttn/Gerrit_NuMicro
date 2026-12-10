@@ -66,18 +66,26 @@ project:
     - group: CMSIS
       files:
         - file: ../../../../../Library/Device/Nuvoton/M5531/Source/startup_M5531.c
+          optimize: size
         - file: ../../../../../Library/Device/Nuvoton/M5531/Source/system_M5531.c
+          optimize: size
 
     - group: Library
       files:
         - file: ../../../../../Library/StdDriver/src/retarget.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/clk.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/sys.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/uart.c
+          optimize: size
         - file: ../../../../../Library/StdDriver/src/fmc.c
+          optimize: size
     - group: User
       files:
         - file: ../../main.c
+          optimize: size
         - file: ../../xom.c
           optimize: none
           misc:

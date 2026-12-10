@@ -61,6 +61,8 @@ project:
           for-compiler: AC6
         - file: xomlib_GNUC.c
           for-compiler: GCC
+        - file: xomlib_LLVM.c
+          for-compiler: CLANG
   executes:
     - execute: copy-lib
       run: ${CMAKE_COMMAND} -E copy $input$ $output$

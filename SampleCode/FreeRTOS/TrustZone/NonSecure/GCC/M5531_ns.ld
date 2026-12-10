@@ -156,6 +156,11 @@ SECTIONS
   .data :  AT (__etext)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__tls_base = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -179,17 +184,31 @@ SECTIONS
     *(.ARM.extab* .gnu.linkonce.armextab.*)
     . = ALIGN(4);
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __etext);
   } > SRAM01
 
   .bss :
   {
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
+  } > SRAM01
+
+  /* .noinit: variables that must not be initialised.
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
   } > SRAM01
 
   .heap (NOLOAD) :
@@ -200,17 +219,23 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > SRAM01
 
   .stack (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > SRAM01
-  PROVIDE(__stack = __StackTop);
  
   /* Check if data + heap + stack exceeds SRAM limit */
   ASSERT(__StackLimit >= __HeapLimit, "region SRAM overflowed with stack")

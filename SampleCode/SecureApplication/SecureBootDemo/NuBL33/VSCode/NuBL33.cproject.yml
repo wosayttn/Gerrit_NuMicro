@@ -84,6 +84,8 @@ project:
           for-compiler: AC6
         - file: ../../NuBL32/lib/libNuBL32.a
           for-compiler: GCC
+        - file: ../../NuBL32/lib/libNuBL32.a
+          for-compiler: CLANG
   executes:
     - execute: GenerateSignedImage
       run: python $input(0)$ $input(1)$ ../../UNSAFE_DEV_ONLY_KEY/ECC-P256.pem 0

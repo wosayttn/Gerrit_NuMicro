@@ -151,7 +151,7 @@ SECTIONS
 
   
   __start_NSC = .;
-  .gnu.sgstubs :
+  .gnu.sgstubs . :
   {
     . = ALIGN(32);
     *(.gnu.sgstubs*)
@@ -169,6 +169,10 @@ SECTIONS
   .data :  AT (__etext)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -192,23 +196,64 @@ SECTIONS
     *(.ARM.extab* .gnu.linkonce.armextab.*)
     . = ALIGN(4);
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __etext);
   } > SRAM01
 
   .bss :
   {
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
+  } > SRAM01
+
+
+  /* TLS (picolibc errno etc.): explicit .tdata/.tbss in SRAM01, placed here in
+     address order (before .heap/.stack). As orphans ld.lld places .tbss after
+     .stack, and its region check then reports a region overflow. __tls_base
+     must point at the TLS block (ADDR(.tdata)), not at .data. */
+  .tdata : AT(__etext + (__data_end__ - __data_start__))
+  {
+    . = ALIGN(4);
+    *(.tdata)
+    *(.tdata.*)
+    *(.gnu.linkonce.td.*)
+    . = ALIGN(4);
+  } > SRAM01
+  PROVIDE(__tdata_source = LOADADDR(.tdata));
+  PROVIDE(__tdata_size = SIZEOF(.tdata));
+  .tbss :
+  {
+    . = ALIGN(4);
+    *(.tbss)
+    *(.tbss.*)
+    *(.gnu.linkonce.tb.*)
+    . = ALIGN(4);
+  } > SRAM01
+  PROVIDE(__tls_base = ADDR(.tdata));
+  PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+  PROVIDE(__tbss_size = SIZEOF(.tbss));
+
+  /* .noinit: variables that must not be initialised.
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
   } > SRAM01
 
   __sram_total = ALIGN(4);
   ASSERT( __sram_total < (ORIGIN(SRAM01) + LENGTH(SRAM01)), "SRAM01 overflow")
 
-  .heap (COPY) :
+  .heap (NOLOAD) :
   {
     . = ALIGN(8);
     __end__ = .;
@@ -216,21 +261,30 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > DTCM
 
-  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE - __STACKSEAL_SIZE) (COPY) :
+  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE - __STACKSEAL_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > DTCM
-  PROVIDE(__stack = __StackTop);
  
-  .statck_seal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) :
+  .statck_seal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
+    PROVIDE(__StackSeal = .);
+    PROVIDE(__STACK_SEAL = __StackSeal);
+    PROVIDE(__stack_seal = __StackSeal);
     . = . + __STACKSEAL_SIZE;
     . = ALIGN(8);
   }

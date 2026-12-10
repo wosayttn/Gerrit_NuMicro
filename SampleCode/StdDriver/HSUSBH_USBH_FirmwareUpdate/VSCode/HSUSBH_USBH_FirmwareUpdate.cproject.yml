@@ -117,3 +117,17 @@ project:
       output:
         - $OutDir()$/aprom.bin
       for-context: .Release+GNUC
+    - execute: GenLDROMImage
+      run: llvm-objcopy -O binary --only-section=.ldrom $input$ $output$
+      input:
+        - $elf(.Release+LLVM)$
+      output:
+        - $OutDir()$/ldrom.bin
+      for-context: .Release+LLVM
+    - execute: GenAPROMImage
+      run: llvm-objcopy -O binary --remove-section=.ldrom $input$ $output$
+      input:
+        - $elf(.Release+LLVM)$
+      output:
+        - $OutDir()$/aprom.bin
+      for-context: .Release+LLVM

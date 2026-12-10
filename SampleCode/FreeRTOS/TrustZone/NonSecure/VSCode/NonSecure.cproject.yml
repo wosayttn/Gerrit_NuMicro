@@ -90,6 +90,8 @@ project:
       files:
         - file: ../../CMSELib/nsclib_gcc.o
           for-compiler: GCC
+        - file: ../../CMSELib/nsclib_gcc.o
+          for-compiler: CLANG
         - file: ../../CMSELib/nsclib_keil.o
           for-compiler: AC6
     - group: Demos

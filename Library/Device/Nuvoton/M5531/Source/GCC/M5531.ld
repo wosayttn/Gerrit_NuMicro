@@ -51,6 +51,8 @@
 
 __STACK_SIZE = DEFINED(STACK_SIZE) ? STACK_SIZE : 0x00000800;
 __HEAP_SIZE  = DEFINED(HEAP_SIZE)  ? HEAP_SIZE  : 0x00000800;
+/* ARMv8-M stack sealing (CMSIS AN335): reserve 8 bytes on top of the Secure main stack. */
+__STACKSEAL_SIZE = 8;
 
 /* System memory brief */
 MEMORY
@@ -128,6 +130,16 @@ SECTIONS
     KEEP(*(.eh_frame*))
   } > FLASH
 
+  /* Secure entry veneers (TrustZone): ld.lld reports '.gnu.sgstubs no address
+     assigned' if this section is missing; Secure images already define it. */
+  __start_NSC = .;
+  .gnu.sgstubs . :
+  {
+    . = ALIGN(4);
+    *(.gnu.sgstubs.*)
+  } > FLASH
+  __end_NSC = .;
+
   .rodata : {
     . = ALIGN(8);
     *(.rodata*)
@@ -193,7 +205,7 @@ SECTIONS
     LONG ((__itcm_text_end__ - __itcm_text_start__ ) / 4)
 
     /* Section to be copied - part 3: RW data for DTCM */
-    LONG (__esram_data)
+    LONG (LOADADDR(.dtcm.init))
     LONG (__dtcm_init_start__)
     LONG ((__dtcm_init_end__ - __dtcm_init_start__ ) / 4)
 
@@ -201,6 +213,11 @@ SECTIONS
     LONG (__edtcm_init_data)
     LONG (__sram_noncacheable_init_start__)
     LONG ((__sram_noncacheable_init_end__ - __sram_noncacheable_init_start__) / 4)
+
+    /* Section to be copied - part 5: GOT for SRAM (see .got above) */
+    LONG (LOADADDR(.got))
+    LONG (ADDR(.got))
+    LONG (SIZEOF(.got) / 4)
 
     __copy_table_end__ = .;
   } > FLASH
@@ -226,6 +243,10 @@ SECTIONS
   .data : AT(__eitcm)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -254,16 +275,11 @@ SECTIONS
     . = ALIGN(4);
     /* All data end */
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __eitcm);
   } > SRAM
 
-  /* Picolibc / LLVM CRT0 symbols */
-  PROVIDE(__data_start  = ADDR(.data));
-  PROVIDE(__data_source = LOADADDR(.data));
-  PROVIDE(__data_size   = __data_end__ - __data_start__);
-  PROVIDE(__tls_base    = ADDR(.data));
-  PROVIDE(__arm32_tls_tcb_offset = 8);
-
-  .sram :
+  .sram (NOLOAD) :
   {
     . = ALIGN(16);
     *(.bss.tensor_arena)
@@ -273,19 +289,67 @@ SECTIONS
   {
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
   } > SRAM AT > SRAM
 
-  PROVIDE(__bss_start = __bss_start__);
-  PROVIDE(__bss_size  = __bss_end__ - __bss_start__);
+  /* .noinit: variables that must not be initialised (e.g. CCAP frame buffers).
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
+  } > SRAM
 
   __esram_data = __eitcm + (__data_end__ - __data_start__);
 
-  .dtcm.init : AT (__esram_data)
+
+  /* TLS (picolibc errno etc.): explicit .tdata/.tbss in SRAM, placed here in
+     address order (before .heap/.stack). As orphans ld.lld places .tbss after
+     .stack, and its region check then reports a region overflow. __tls_base
+     must point at the TLS block (ADDR(.tdata)), not at .data. */
+  .tdata : AT(__esram_data)
+  {
+    . = ALIGN(4);
+    *(.tdata)
+    *(.tdata.*)
+    *(.gnu.linkonce.td.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tdata_source = LOADADDR(.tdata));
+  PROVIDE(__tdata_size = SIZEOF(.tdata));
+  .tbss :
+  {
+    . = ALIGN(4);
+    *(.tbss)
+    *(.tbss.*)
+    *(.gnu.linkonce.tb.*)
+    . = ALIGN(4);
+  } > SRAM
+  PROVIDE(__tls_base = ADDR(.tdata));
+  PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+  PROVIDE(__tbss_size = SIZEOF(.tbss));
+
+
+  /* .got: ld.lld emits a GOT for TLS/GOT relocations (e.g. picolibc rand()
+     initialised TLS). As an orphan it lands after .tdata and its load address
+     collides with .dtcm.init's; define it explicitly so the AT chain accounts
+     for it, and copy it from Flash at boot (see .copy.table part 5). */
+  .got : AT(__esram_data + SIZEOF(.tdata))
+  {
+    . = ALIGN(4);
+    *(.got)
+    . = ALIGN(4);
+  } > SRAM
+
+  .dtcm.init : AT (__esram_data + SIZEOF(.tdata) + SIZEOF(.got))
   {
     . = ALIGN(4);
     __dtcm_init_start__ = .;
@@ -304,7 +368,7 @@ SECTIONS
     __dtcm_zi_end__ = .;
   } > DTCM AT > DTCM
 
-  __edtcm_init_data = __esram_data + (__dtcm_init_end__ - __dtcm_init_start__);
+  __edtcm_init_data = __esram_data + SIZEOF(.tdata) + SIZEOF(.got) + (__dtcm_init_end__ - __dtcm_init_start__);
 
   .NonCacheable.Init : AT (__edtcm_init_data)
   {
@@ -343,21 +407,36 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > SRAM
-  PROVIDE(__heap_start = __end__);
-  PROVIDE(__heap_end   = __HeapLimit);
-  PROVIDE(__heap_size  = __HEAP_SIZE);
 
-  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (NOLOAD) :
+  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE - __STACKSEAL_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > DTCM
-  PROVIDE(__stack       = __StackTop);
-  PROVIDE(__stack_limit = __StackLimit);
+
+  /* ARMv8-M stack sealing (CMSIS __STACK_SEAL / __StackSeal, AN335).
+     startup_M5531.c calls __TZ_set_STACKSEAL_S(&__STACK_SEAL) for Secure builds;
+     __STACK_SEAL / __stack_seal are aliases of __StackSeal for the same symbol. */
+  .stackseal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) (NOLOAD) :
+  {
+    . = ALIGN(8);
+    PROVIDE(__StackSeal = .);
+    PROVIDE(__STACK_SEAL = __StackSeal);
+    PROVIDE(__stack_seal = __StackSeal);
+    . = . + __STACKSEAL_SIZE;
+    . = ALIGN(8);
+  } > DTCM
 
   /* Because stack placed in DTCM, cannot check if data + heap + stack exceeds SRAM limit */
   /*ASSERT(__StackLimit >= __HeapLimit, "region SRAM overflowed with stack")*/

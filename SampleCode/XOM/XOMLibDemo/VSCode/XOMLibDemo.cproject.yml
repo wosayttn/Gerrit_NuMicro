@@ -93,3 +93,5 @@ project:
           for-compiler: AC6
         - file: ../../XOMLib/lib/libXOMLib.a
           for-compiler: GCC
+        - file: ../../XOMLib/lib/libXOMLib.a
+          for-compiler: CLANG

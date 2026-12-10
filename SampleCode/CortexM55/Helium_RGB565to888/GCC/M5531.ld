@@ -246,7 +246,7 @@ SECTIONS
     __bss_end__ = .;
   } > SRAM01
 
-  .heap (COPY) :
+  .heap (NOLOAD) :
   {
     . = ALIGN(8);
     __end__ = .;
@@ -256,7 +256,7 @@ SECTIONS
     __HeapLimit = .;
   } > SRAM01
 
-  .stack (ORIGIN(SRAM01) + LENGTH(SRAM01) - __STACK_SIZE) (COPY) :
+  .stack (ORIGIN(SRAM01) + LENGTH(SRAM01) - __STACK_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;

@@ -91,6 +91,8 @@ project:
           for-compiler: AC6
         - file: ../../../../Library/JpegAcceleratorLib/libJpegAccelerator.a
           for-compiler: GCC
+        - file: ../../../../Library/JpegAcceleratorLib/libJpegAccelerator.a
+          for-compiler: CLANG
     - group: libjpeg
       misc:
         - for-compiler: AC6

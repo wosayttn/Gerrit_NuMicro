@@ -84,3 +84,5 @@ project:
         - file: ../MassStorage.c
         - file: ../usbd_User.c
           for-compiler: GCC
+        - file: ../usbd_User.c
+          for-compiler: CLANG

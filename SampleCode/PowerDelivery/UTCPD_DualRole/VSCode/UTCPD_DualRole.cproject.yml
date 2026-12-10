@@ -97,3 +97,5 @@ project:
           for-compiler: AC6
         - file: ../../../../Library/PowerDeliveryLib/libPD_DRP.a
           for-compiler: GCC
+        - file: ../../../../Library/PowerDeliveryLib/libPD_DRP.a
+          for-compiler: CLANG
