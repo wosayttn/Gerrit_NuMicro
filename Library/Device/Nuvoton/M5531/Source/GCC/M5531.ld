@@ -51,6 +51,8 @@
 
 __STACK_SIZE = DEFINED(STACK_SIZE) ? STACK_SIZE : 0x00000800;
 __HEAP_SIZE  = DEFINED(HEAP_SIZE)  ? HEAP_SIZE  : 0x00000800;
+/* ARMv8-M stack sealing (CMSIS AN335): reserve 8 bytes on top of the Secure main stack. */
+__STACKSEAL_SIZE = 8;
 
 /* System memory brief */
 MEMORY
@@ -127,6 +129,16 @@ SECTIONS
 
     KEEP(*(.eh_frame*))
   } > FLASH
+
+  /* Secure entry veneers (TrustZone): ld.lld reports '.gnu.sgstubs no address
+     assigned' if this section is missing; Secure images already define it. */
+  __start_NSC = .;
+  .gnu.sgstubs :
+  {
+    . = ALIGN(4);
+    *(.gnu.sgstubs.*)
+  } > FLASH
+  __end_NSC = .;
 
   .rodata : {
     . = ALIGN(8);
@@ -226,6 +238,11 @@ SECTIONS
   .data : AT(__eitcm)
   {
     __data_start__ = .;
+    /* Picolibc / LLVM CRT0 symbols, defined inside the section (picolibc.ld form)
+       so ld.lld honours them; the previous outside-section PROVIDE form did not. */
+    PROVIDE(__data_start = .);
+    PROVIDE(__tls_base = .);
+    PROVIDE(__arm32_tls_tcb_offset = 8);
     *(vtable)
     *(.data)
     *(.data.*)
@@ -254,16 +271,11 @@ SECTIONS
     . = ALIGN(4);
     /* All data end */
     __data_end__ = .;
+    PROVIDE(__data_size = __data_end__ - __data_start__);
+    PROVIDE(__data_source = __eitcm);
   } > SRAM
 
-  /* Picolibc / LLVM CRT0 symbols */
-  PROVIDE(__data_start  = ADDR(.data));
-  PROVIDE(__data_source = LOADADDR(.data));
-  PROVIDE(__data_size   = __data_end__ - __data_start__);
-  PROVIDE(__tls_base    = ADDR(.data));
-  PROVIDE(__arm32_tls_tcb_offset = 8);
-
-  .sram :
+  .sram (NOLOAD) :
   {
     . = ALIGN(16);
     *(.bss.tensor_arena)
@@ -273,15 +285,24 @@ SECTIONS
   {
     . = ALIGN(4);
     __bss_start__ = .;
+    PROVIDE(__bss_start = .);
     *(.bss)
     *(.bss.*)
     *(COMMON)
     . = ALIGN(4);
     __bss_end__ = .;
+    PROVIDE(__bss_size = __bss_end__ - __bss_start__);
   } > SRAM AT > SRAM
 
-  PROVIDE(__bss_start = __bss_start__);
-  PROVIDE(__bss_size  = __bss_end__ - __bss_start__);
+  /* .noinit: variables that must not be initialised (e.g. CCAP frame buffers).
+     NOLOAD so ld.lld assigns it no Flash load address and it cannot overlap .dtcm.init. */
+  .noinit (NOLOAD) :
+  {
+    . = ALIGN(4);
+    *(.noinit)
+    *(.noinit.*)
+    . = ALIGN(4);
+  } > SRAM
 
   __esram_data = __eitcm + (__data_end__ - __data_start__);
 
@@ -343,21 +364,36 @@ SECTIONS
     . = . + __HEAP_SIZE;
     . = ALIGN(8);
     __HeapLimit = .;
+    PROVIDE(__heap_start = __end__);
+    PROVIDE(__heap_end = __HeapLimit);
+    PROVIDE(__heap_size = __HEAP_SIZE);
   } > SRAM
-  PROVIDE(__heap_start = __end__);
-  PROVIDE(__heap_end   = __HeapLimit);
-  PROVIDE(__heap_size  = __HEAP_SIZE);
 
-  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE) (NOLOAD) :
+  .stack (ORIGIN(DTCM) + LENGTH(DTCM) - __STACK_SIZE - __STACKSEAL_SIZE) (NOLOAD) :
   {
     . = ALIGN(8);
     __StackLimit = .;
+    PROVIDE(__stack_limit = __StackLimit);
+    PROVIDE(__STACK_LIMIT = __StackLimit);
     . = . + __STACK_SIZE;
     . = ALIGN(8);
     __StackTop = .;
+    PROVIDE(__stack = __StackTop);
+    PROVIDE(__INITIAL_SP = __StackTop);
   } > DTCM
-  PROVIDE(__stack       = __StackTop);
-  PROVIDE(__stack_limit = __StackLimit);
+
+  /* ARMv8-M stack sealing (CMSIS __STACK_SEAL / __StackSeal, AN335).
+     startup_M5531.c calls __TZ_set_STACKSEAL_S(&__STACK_SEAL) for Secure builds;
+     __STACK_SEAL / __stack_seal are aliases of __StackSeal for the same symbol. */
+  .stackseal (ORIGIN(DTCM) + LENGTH(DTCM) - __STACKSEAL_SIZE) (COPY) :
+  {
+    . = ALIGN(8);
+    PROVIDE(__StackSeal = .);
+    PROVIDE(__STACK_SEAL = __StackSeal);
+    PROVIDE(__stack_seal = __StackSeal);
+    . = . + __STACKSEAL_SIZE;
+    . = ALIGN(8);
+  } > DTCM
 
   /* Because stack placed in DTCM, cannot check if data + heap + stack exceeds SRAM limit */
   /*ASSERT(__StackLimit >= __HeapLimit, "region SRAM overflowed with stack")*/
