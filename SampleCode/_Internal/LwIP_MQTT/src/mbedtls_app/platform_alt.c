@@ -34,13 +34,6 @@ void *platform_alt_calloc(size_t obj_count, size_t obj_size)
 
 void platform_alt_free(void *spc)
 {
-    //printf("f %x,%d\r\n",spc,xPortGetFreeHeapSize());
-    if (spc == 0)
-    {
-        volatile int i;
-        i = 4;
-    }
-
     vPortFree(spc);
 }
 

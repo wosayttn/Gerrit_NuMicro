@@ -111,7 +111,7 @@ int32_t lwip_tls_add_clientcertificate(tls_configuration_t *conf, const uint8_t 
     return mbedtls_x509_crt_parse(owncert, cert_buffer, cert_len);
 }
 
-static tls_configuration_t *g_conf;
+static tls_configuration_t *g_conf __attribute__((unused));
 tls_context_t *lwip_tls_new(tls_configuration_t *conf, /*enum netconn_type*/int type)
 {
     mbedtls_ssl_context *ssl = 0;
@@ -132,7 +132,7 @@ tls_context_t *lwip_tls_new(tls_configuration_t *conf, /*enum netconn_type*/int 
 
                 if (l->conn)
                 {
-                    printf("new conn=%x\n", l->conn);
+                    printf("new conn=%p\n", (void *) l->conn);
                     ret = 1;
                     ret = mbedtls_ssl_setup(ssl, (mbedtls_ssl_config *)conf);
                     mbedtls_ssl_set_bio(ssl, l, _lwip_write, _lwip_recv, _lwip_recv_timeout);
@@ -211,7 +211,7 @@ int32_t lwip_tls_connect(tls_context_t *ssl, const char *server_name, uint32_t p
         //err_t err = netconn_connect(conn, &server_ip, port);
         err = netconn_connect(conn, &server_ip, port);
 
-        TRACE("connect:%d,port:%x,conn:%x", err, port, conn);
+        TRACE("connect:%d,port:%x,conn:%p", err, port, (void *) conn);
 
         if (err == ERR_OK)
         {
@@ -450,7 +450,7 @@ int32_t lwip_tls_close(tls_context_t *ssl, uint32_t close_recv, uint32_t close_t
     //err = netconn_shutdown(conn, close_recv, close_transmit);//clyu
     err = netconn_close(conn);
 
-    TRACE("netconn_close:%d,%x", err, conn);
+    TRACE("netconn_close:%d,%p", err, (void *) conn);
 
     return ret;
 }
@@ -468,7 +468,7 @@ int32_t lwip_tls_delete(tls_context_t *ssl)
     _S_SSL_LWIP_INFO *info; //clyu
 
     netconn_delete(conn);
-    printf("lwip_tls_delete %x\n", conn);
+    printf("lwip_tls_delete %p\n", (void *) conn);
     //_S_SSL_LWIP_INFO * info = ((mbedtls_ssl_context *)ssl)->p_bio;
     info = ((mbedtls_ssl_context *)ssl)->p_bio;
 
@@ -490,7 +490,6 @@ int32_t lwip_tls_delete_conf(tls_configuration_t *conf)
 {
     mbedtls_x509_crt *cert = ((mbedtls_ssl_config *)conf)->ca_chain;
     mbedtls_ctr_drbg_context *ctr_drbg; //clyu
-    mbedtls_ssl_key_cert *key_cert = ((mbedtls_ssl_config *)conf)->key_cert;//clyu
 
     mbedtls_x509_crt_free(cert);
     vPortFree(cert);

@@ -145,7 +145,6 @@ void sys_mbox_post(sys_mbox_t *pxMailBox, void *pxMessageToPost)
 err_t sys_mbox_trypost(sys_mbox_t *pxMailBox, void *pxMessageToPost)
 {
     err_t xReturn;
-    portBASE_TYPE xHigherPriorityTaskWoken = pdFALSE;
 
     xReturn = xQueueSend(*pxMailBox, &pxMessageToPost, (portTickType) 0);
 
@@ -259,7 +258,6 @@ u32_t sys_arch_mbox_tryfetch(sys_mbox_t *pxMailBox, void **ppvBuffer)
     void *pvDummy;
     unsigned long ulReturn;
     long lResult;
-    portBASE_TYPE xHigherPriorityTaskWoken = pdFALSE;
 
     if (ppvBuffer == NULL)
     {
@@ -434,7 +432,6 @@ void sys_mutex_free(sys_mutex_t *pxMutex)
  *---------------------------------------------------------------------------*/
 void sys_sem_signal(sys_sem_t *pxSemaphore)
 {
-    portBASE_TYPE xHigherPriorityTaskWoken = pdFALSE;
 
     xSemaphoreGive(*pxSemaphore);
 }

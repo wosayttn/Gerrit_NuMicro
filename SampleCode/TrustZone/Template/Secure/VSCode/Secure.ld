@@ -133,10 +133,11 @@ SECTIONS
     KEEP(*(.eh_frame*))
   } > FLASH
   
+  . = ALIGN(32);
   __start_NSC = .;
-  .gnu.sgstubs . :
+  .gnu.sgstubs . : ALIGN(32)
   {
-      . = ALIGN(4);
+      . = ALIGN(32);
       KEEP(*(.gnu.sgstubs))
       KEEP(*(.gnu.sgstubs.*))
   } > FLASH

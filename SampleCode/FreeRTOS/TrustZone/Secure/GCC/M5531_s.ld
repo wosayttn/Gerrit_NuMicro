@@ -150,8 +150,9 @@ SECTIONS
   } > FLASH
 
   
+  . = ALIGN(32);
   __start_NSC = .;
-  .gnu.sgstubs . :
+  .gnu.sgstubs . : ALIGN(32)
   {
     . = ALIGN(32);
     *(.gnu.sgstubs*)

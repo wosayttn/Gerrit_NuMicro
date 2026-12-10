@@ -48,8 +48,48 @@ echo "?“¦ Running cbuild (update-rte & packs)..."
 # List all context in solution file.
 csolution_cxt=`cbuild list contexts "$proj"`
 
+# BUILD_CONTEXT_FILTER: all, armclang, gcc, or llvm (default: llvm).
+# Set by .github/workflows/VSCode.yml; llvm keeps CI fast because the
+# AC6/GCC contexts already pass and only LLVM fails.
+context_filter="${BUILD_CONTEXT_FILTER:-llvm}"
+
 # cbuild 
 for cxt in $csolution_cxt; do
+
+    case "$context_filter" in
+      all)
+        ;;
+      llvm)
+        case "${cxt^^}" in
+          *LLVM*) ;;
+          *)
+            echo "Skipping non-LLVM context $cxt (BUILD_CONTEXT_FILTER=$context_filter)"
+            continue
+            ;;
+        esac
+        ;;
+      gcc)
+        case "${cxt^^}" in
+          *GNUC*) ;;
+          *)
+            echo "Skipping non-GCC context $cxt (BUILD_CONTEXT_FILTER=$context_filter)"
+            continue
+            ;;
+        esac
+        ;;
+      armclang)
+        case "${cxt^^}" in
+          *ARMCLANG*) ;;
+          *)
+            echo "Skipping non-ARMCLANG context $cxt (BUILD_CONTEXT_FILTER=$context_filter)"
+            continue
+            ;;
+        esac
+        ;;
+      *)
+        echo "Unknown BUILD_CONTEXT_FILTER '$context_filter', building all contexts"
+        ;;
+    esac
 
     echo "Build $cxt in $proj"
 

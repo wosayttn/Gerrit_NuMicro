@@ -261,6 +261,7 @@ int MQTTPacket_get_type(unsigned char *data, int len)
 	header.byte = readChar(&curdata);
 	//printf("header.type=%x\n",header.byte);
 	rc = 1;
+	(void) rc;
 	FUNC_EXIT_RC(rc);
 	return header.bits.type;//PUBLISH
 }

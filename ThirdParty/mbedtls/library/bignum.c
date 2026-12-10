@@ -1444,6 +1444,7 @@ void mpi_mul_hlp( size_t i,
 #endif /* MULADDC_HUIT */
 
     t++;
+    (void) t;
 
     while( c != 0 )
     {
