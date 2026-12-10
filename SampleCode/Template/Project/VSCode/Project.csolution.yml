@@ -1,23 +1,35 @@
 solution:
   created-by: uv2csolution@1.5.0
-  created-for: CMSIS-Toolbox@2.4.0
+  created-for: CMSIS-Toolbox@2.12.0
   select-compiler:
     - compiler: AC6@>=5.19.0
     - compiler: GCC@>=10.3.1
     - compiler: CLANG@>=17.0.1
   build-types:
-    - type: Release         # build-type name, used in context with: .Release
-      optimize: balanced    # balanced optimization (size, speed, balanced, none, debug)
-      debug: on             # generate debug info. for the release build (Set off to disable)
+    - type: Release # build-type name, used in context with: .Release
+      optimize: balanced # balanced optimization (size, speed, balanced, none, debug)
+      debug: on # generate debug info. for the release build (Set off to disable)
   target-types:
     - type: ARMCLANG
       compiler: AC6
       device: Nuvoton::M5531H2LJAE
+      target-set:
+        - set:
+          images:
+            - project-context: Project.Release
     - type: GNUC
       compiler: GCC
       device: Nuvoton::M5531H2LJAE
+      target-set:
+        - set:
+          images:
+            - project-context: Project.Release
     - type: LLVM
       compiler: CLANG
       device: Nuvoton::M5531H2LJAE
+      target-set:
+        - set:
+          images:
+            - project-context: Project.Release
   projects:
     - project: Project.cproject.yml
