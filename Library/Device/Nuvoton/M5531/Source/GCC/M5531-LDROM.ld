@@ -71,8 +71,6 @@ MEMORY
  *   Reset_Handler : Entry of reset handler
  *
  * It defines following symbols, which code can use without definition:
- *   __exidx_start
- *   __exidx_end
  *   __copy_table_start__
  *   __copy_table_end__
  *   __zero_table_start__
@@ -134,33 +132,19 @@ SECTIONS
     . = ALIGN(8);
   } >FLASH
 
-  .rel.dyn : {
-    . = ALIGN(8);
-    __rel_dyn_start = .;
-    *(.rel*)
-    __rel_dyn_end = .;
-    . = ALIGN(8);
-   } > FLASH
-
-   .dynsym : {
-     . = ALIGN(8);
-     __dynsym_start = .;
-     *(.dynsym)
-     __dynsym_end = .;
-     . = ALIGN(8);
-    } > FLASH
-
-  .ARM.extab :
+  /* LDROM is a static 8 KiB bootloader: there are no dynamic relocations
+     or dynamic symbols, so the .rel.dyn/.dynsym output sections used to
+     sit here were always empty (yet still printed "will not fit" errors
+     once the region was full). They are removed.
+     The .ARM.exidx/.ARM.extab unwind tables are likewise unused: nothing
+     in this bare-metal C image unwinds the stack (__exidx_start /
+     __exidx_end are not referenced anywhere), so discard them instead of
+     spending Flash on them (same approach as M5531_FLH.ld). */
+  /DISCARD/ :
   {
-    *(.ARM.extab* .gnu.linkonce.armextab.*)
-  } > FLASH
-
-  .ARM.exidx :
-  {
-    __exidx_start = .;
     *(.ARM.exidx* .gnu.linkonce.armexidx.*)
-    __exidx_end = .;
-  } > FLASH
+    *(.ARM.extab* .gnu.linkonce.armextab.*)
+  }
 
   .zero.table :
   {
