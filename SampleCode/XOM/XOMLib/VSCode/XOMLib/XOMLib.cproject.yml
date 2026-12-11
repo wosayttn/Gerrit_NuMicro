@@ -64,9 +64,30 @@ project:
         - file: xomlib_LLVM.c
           for-compiler: CLANG
   executes:
-    - execute: copy-lib
+    # One shared filename (lib/libXOMLib.a) let the three compiler builds
+    # overwrite each other: whichever compiler ran last decided the .a
+    # content, so a GNUC demo link could silently pull an LLVM-built member
+    # (32-bit enums + .note.GNU-stack) and trip GNU ld warnings that the
+    # blacklist check fails (CI #1843), and worse, XOM function-pointer
+    # addresses for the wrong compiler layout. Keep one file per compiler.
+    - execute: copy-lib-AC6
+      for-context: .Release+ARMCLANG
       run: ${CMAKE_COMMAND} -E copy $input$ $output$
       input:
         - $lib()$
       output:
-        - $SolutionDir()$/../lib/
+        - $SolutionDir()$/../lib/libXOMLib_ARMCLANG.a
+    - execute: copy-lib-GNUC
+      for-context: .Release+GNUC
+      run: ${CMAKE_COMMAND} -E copy $input$ $output$
+      input:
+        - $lib()$
+      output:
+        - $SolutionDir()$/../lib/libXOMLib_GNUC.a
+    - execute: copy-lib-LLVM
+      for-context: .Release+LLVM
+      run: ${CMAKE_COMMAND} -E copy $input$ $output$
+      input:
+        - $lib()$
+      output:
+        - $SolutionDir()$/../lib/libXOMLib_LLVM.a

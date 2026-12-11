@@ -91,7 +91,7 @@ project:
         - file: ../main.c
         - file: ../../XOMLib/lib/XOMLib.lib
           for-compiler: AC6
-        - file: ../../XOMLib/lib/libXOMLib.a
+        - file: ../../XOMLib/lib/libXOMLib_GNUC.a
           for-compiler: GCC
-        - file: ../../XOMLib/lib/libXOMLib.a
+        - file: ../../XOMLib/lib/libXOMLib_LLVM.a
           for-compiler: CLANG
