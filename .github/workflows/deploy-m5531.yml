@@ -66,6 +66,11 @@ on:
         required: false
         default: '100.100.67.5'
         type: text
+      include_special:
+        description: 'Also flash special images (LDROM/Secure/NonSecure/NuBL/XOM/Loader); default skip, they can lock up the target'
+        required: false
+        default: false
+        type: boolean
 
 # One physical board: never run two deploys at once.
 concurrency:
@@ -144,7 +149,8 @@ jobs:
             --shard-count "${{ inputs.shard_count }}" \
             --limit "${{ inputs.limit }}" \
             --run-seconds "${{ inputs.run_seconds }}" \
-            --host "${{ inputs.board_host }}"
+            --host "${{ inputs.board_host }}" \
+            ${{ inputs.include_special && '--include-special' || '' }}
 
       - name: Publish summary
         if: always()
