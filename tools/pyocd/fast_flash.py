@@ -178,10 +178,10 @@ def segger_wake(host, dormant):
         # DP CTRL/STAT write 0: clear CDBGPWRUPREQ/CSYSPWRUPREQ.
         iface.raw_command(bytes([0x05, 0x00, 0x01, 0x04])
                           + struct.pack("<I", 0))
-        # DAP_SWJ_Pins: assert nRESET (bit5) 10 ms, then release.
-        iface.raw_command(bytes([0x10, 0x00, 0x20])
+        # DAP_SWJ_Pins: assert nRESET (bit7) 10 ms, then release.
+        iface.raw_command(bytes([0x10, 0x00, 0x80])
                           + struct.pack("<I", 10000))
-        iface.raw_command(bytes([0x10, 0x20, 0x20])
+        iface.raw_command(bytes([0x10, 0x80, 0x80])
                           + struct.pack("<I", 0))
         for i in range(10):
             time.sleep((83 + 10 * i) / 1000)
