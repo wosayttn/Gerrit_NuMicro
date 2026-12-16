@@ -121,23 +121,43 @@ class ElaphureLinkInterface(Interface):
             self._sock = _connect_via_tunnel(self._host, self._port, 15.0)
         else:
             self._sock = _connect_direct(self._host, self._port, 15.0)
+        try:
+            # Handshake gets a short timeout: a hung board service
+            # accepts TCP but never answers, and waiting the full
+            # 60 s DAP timeout per retry only delays the failure.
+            # DERP RTT is ~235 ms, so 15 s is still generous.
+            self._sock.settimeout(15.0)
+            # DAP packets are small and latency-sensitive; Nagle would
+            # hold pipelined packets until an ACK arrives (~235 ms
+            # over DERP), serializing bursts that pyOCD meant to
+            # pipeline. The board already sets TCP_NODELAY on its
+            # side (tcp_server.c).
+            self._sock.setsockopt(socket.IPPROTO_TCP,
+                                  socket.TCP_NODELAY, 1)
+            # elaphureLink handshake
+            self._sock.sendall(struct.pack(">III", EL_LINK_IDENTIFIER,
+                                           0, 0x10000))
+            ident, cmd, ver = struct.unpack(">III", self._recv_exact(12))
+            if ident != EL_LINK_IDENTIFIER or cmd != 0:
+                raise ConnectionError(
+                    f"handshake mismatch ident=0x{ident:08x} cmd={cmd}")
+            # Enter vendor async scope (length-prefixed framing)
+            self._sock.sendall(bytes([EL_VENDOR_PREFIX,
+                                      EL_SCOPE_ENTER, 0, 0]))
+            resp = self._recv_exact(4)
+            if resp[0] != EL_VENDOR_PREFIX:
+                raise ConnectionError(f"scope enter failed: {resp.hex()}")
+        except Exception:
+            # Do not leak the socket on handshake failure: the board
+            # serves one session, and a half-open connection left
+            # behind can block the next attempt.
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+            self._sock = None
+            raise
         self._sock.settimeout(60.0)
-        # DAP packets are small and latency-sensitive; Nagle would hold
-        # pipelined packets until an ACK arrives (~235 ms over DERP),
-        # serializing bursts that pyOCD meant to pipeline. The board
-        # already sets TCP_NODELAY on its side (tcp_server.c).
-        self._sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        # elaphureLink handshake
-        self._sock.sendall(struct.pack(">III", EL_LINK_IDENTIFIER, 0, 0x10000))
-        ident, cmd, ver = struct.unpack(">III", self._recv_exact(12))
-        if ident != EL_LINK_IDENTIFIER or cmd != 0:
-            raise ConnectionError(
-                f"handshake mismatch ident=0x{ident:08x} cmd={cmd}")
-        # Enter vendor async scope (length-prefixed framing)
-        self._sock.sendall(bytes([EL_VENDOR_PREFIX, EL_SCOPE_ENTER, 0, 0]))
-        resp = self._recv_exact(4)
-        if resp[0] != EL_VENDOR_PREFIX:
-            raise ConnectionError(f"scope enter failed: {resp.hex()}")
 
     def close(self):
         if self._sock is not None:

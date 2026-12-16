@@ -332,17 +332,25 @@ def main():
     last_exc = None
     for attempt in range(1, args.connect_retries + 1):
         freq = args.frequency
-        probe = make_probe(host=args.host)
-        counter = CountingInterface(probe._link._interface)
-        probe._link._interface = counter
-        session = Session(probe, options={
-            "target_override": args.target,
-            "pack": args.pack,
-            "frequency": freq,
-            "connect_mode": args.connect_mode,
-            "dap_swj_use_dormant": args.dormant,
-        })
+        session = None
+        counter = None
         try:
+            # Session construction itself opens the probe briefly
+            # (associated board info), so the elaphureLink handshake
+            # happens here, not in session.open(). Keep construction
+            # inside the retry: a hung board service answering TCP
+            # but not the handshake used to kill the run with a raw
+            # TimeoutError traceback before any retry/wake ran.
+            probe = make_probe(host=args.host)
+            counter = CountingInterface(probe._link._interface)
+            probe._link._interface = counter
+            session = Session(probe, options={
+                "target_override": args.target,
+                "pack": args.pack,
+                "frequency": freq,
+                "connect_mode": args.connect_mode,
+                "dap_swj_use_dormant": args.dormant,
+            })
             session.open()
             # session.open() can succeed with broken core discovery
             # (DP answers, SCS faults, no register map) when the
@@ -362,21 +370,35 @@ def main():
             break
         except Exception as exc:
             last_exc = exc
-            rt_base += counter.writes
+            if counter is not None:
+                rt_base += counter.writes
             print(f"connect attempt {attempt}/{args.connect_retries} "
                   f"at {freq} Hz failed: {exc}", flush=True)
-            try:
-                session.close()
-            except Exception:
-                pass
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
             session = None
             if attempt < args.connect_retries:
-                # SEGGER-style recovery before retrying: DP power-down
-                # + pin reset + delayed IDCODE scan, for targets
-                # stuck in an APROM0 reset loop answering WAIT/No ACK.
-                woke = segger_wake(args.host, args.dormant)
-                print(f"segger_wake: DP {'responding' if woke else 'still silent'}",
-                      flush=True)
+                if isinstance(exc, TimeoutError) or \
+                        "proxy closed" in str(exc):
+                    # Board never answered the handshake (hung DAP
+                    # service, another session owns it, or it is off
+                    # the tailnet entirely: tunnel proxy closed the
+                    # CONNECT). segger_wake needs a responding board
+                    # and would just fail again; retry the connect,
+                    # recovery needs a board power cycle.
+                    print("board not answering; "
+                          "skipping segger_wake", flush=True)
+                else:
+                    # SEGGER-style recovery before retrying: DP
+                    # power-down + pin reset + delayed IDCODE scan,
+                    # for targets stuck in an APROM0 reset loop
+                    # answering WAIT/No ACK.
+                    woke = segger_wake(args.host, args.dormant)
+                    print(f"segger_wake: DP {'responding' if woke else 'still silent'}",
+                          flush=True)
                 time.sleep(3)
     if session is None:
         if isinstance(last_exc, ConnectionError) and \
@@ -387,6 +409,15 @@ def main():
                 f"--target {args.target}, is powered, and SWD "
                 "wiring (SWDIO/SWCLK/nRESET/GND) is correct. "
                 "Nothing was erased.")
+        if isinstance(last_exc, TimeoutError) or \
+                "proxy closed" in str(last_exc):
+            raise SystemExit(
+                "error: cannot flash: board never answered the "
+                "elaphureLink handshake after "
+                f"{args.connect_retries} attempts ({last_exc}). "
+                "Its DAP service is hung, another session owns it, "
+                "or it is off the tailnet; power cycle the ESP32 "
+                "board. Nothing was erased.")
         raise last_exc
     mark("session_open")
     try:
