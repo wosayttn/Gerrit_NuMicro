@@ -38,6 +38,28 @@ from pyocd.target.pack.flash_algo import PackFlashAlgo
 CHUNK = 32768
 
 
+def algo_ram_region(ram_start, ram_size):
+    """Cap the algo RAM region to always-powered SRAM on M5531/M55M1.
+
+    The pack's default RAM (IRAM1, 0x20100000 + 0x150000) spans
+    SRAM0 (512 KB) + SRAM1 (512 KB) + SRAM2 (320 KB), and pyOCD
+    allocates the flash algo from the *end* of the region backwards,
+    so algo/buffer/stack all landed in SRAM2 (load 0x2024fc20,
+    buffer 0x20247c20). SRAM1/2 are powered down by default: they
+    only work after the application Reset_Handler switches
+    PMC SYSRB1PC/SYSRB2PC to normal mode and enables their clocks.
+    With a blank/bad APROM image, under-reset connect, or a boot ROM
+    halt, SRAM2 accesses fail and the algo cannot even load.
+
+    SRAM0 needs no such enable (startup_M5531.c only switches
+    SRAM1/2), so restrict the region to SRAM0. Other targets
+    (e.g. M2L31, RAM at 0x20000000) keep their full default region.
+    """
+    if ram_start == 0x20100000 and ram_size > 0x80000:
+        return ram_start, 0x80000
+    return ram_start, ram_size
+
+
 class CountingInterface:
     """Wrap the DAP interface to count round trips (write+read pairs)."""
 
@@ -134,6 +156,41 @@ def core_unusable_reason(target):
             except Exception as exc:
                 problem = f"core registers unreadable ({exc})"
     return problem
+
+
+def disable_caches(target):
+    """Turn off D-cache/I-cache for the program/verify session.
+
+    The SRAM page buffer is reused per 32 KB chunk. If the previous
+    application left the D-cache enabled, host writes to the buffer
+    (via AP) may not be what the core reads back when ProgramPage
+    runs: stale cache lines from the previous chunk get programmed
+    and FLM Verify then reports a mismatch in chunk 2+ (seen on
+    M5531 with >32 KB images; single-chunk images never reuse the
+    buffer). Clearing CCR.DC/IC while halted makes core and host
+    both go straight to SRAM; no invalidate sweep is needed because
+    the cache stays off until the reset at the end of flashing, and
+    reset leaves the caches disabled/invalid for the application to
+    enable fresh. Cores without caches (M2L31/M23: CTR line-size
+    fields read 0) are skipped.
+    """
+    SCB_CTR = 0xE000ED7C
+    SCB_CCR = 0xE000ED14
+    try:
+        ctr = target.read32(SCB_CTR)
+        ccr = target.read32(SCB_CCR)
+    except Exception as exc:  # never fatal: flashing may still work
+        print(f"warning: cache disable skipped ({exc})", flush=True)
+        return
+    mask = 0
+    if ctr & 0xF:            # DminLine != 0: D-cache present
+        mask |= 1 << 16      # CCR.DC
+    if (ctr >> 16) & 0xF:    # IminLine != 0: I-cache present
+        mask |= 1 << 17      # CCR.IC
+    if mask and (ccr & mask):
+        target.write32(SCB_CCR, ccr & ~mask)
+        print(f"caches disabled for flashing "
+              f"(CCR 0x{ccr:08x} -> 0x{ccr & ~mask:08x})", flush=True)
 
 
 def _swj_packet(length, bits):
@@ -341,6 +398,7 @@ def main():
         ram_start, ram_size = 0x20000000, 0x2A000
         if ram is not None:
             ram_start, ram_size = ram.start, ram.length
+        ram_start, ram_size = algo_ram_region(ram_start, ram_size)
         algo, layout = load_algo(args.pack, args.flm, ram_start, ram_size)
         try:
             pdid = f"0x{target.read32(0x40000000):08x}"
@@ -353,6 +411,7 @@ def main():
               f"sector={layout['sector_size']}", flush=True)
 
         target.halt()
+        disable_caches(target)
         # Load algorithm blob into SRAM. No readback: a corrupt algo
         # load fails Init/ProgramPage/Verify below, and the final
         # verify still guards the image. Saves ~3 round trips.
@@ -408,7 +467,9 @@ def main():
                               flush=True)
                         use_flm_verify = False
                     else:
-                        assert rc == addr + len(chunk), \
+                        # FLM Verify returns addr+roundup4(len) on
+                        # success, first mismatch address otherwise.
+                        assert rc == addr + ((len(chunk) + 3) & ~3), \
                             f"Verify mismatch at 0x{rc:x}"
             mark("program")
             led(LED_VERIFY)
