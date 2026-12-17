@@ -144,6 +144,29 @@ def flash_one(bin_path, args):
     return proc.returncode == 0, "\n".join(lines[-5:]), resumed_at
 
 
+def inspect_one(args):
+    """Attach (no reset) and classify CPU state via inspect_cpu.py.
+
+    Returns (state, detail_line). Never raises: inspection failure
+    is data, not a batch failure.
+    """
+    cmd = [sys.executable, str(Path(__file__).parent / "inspect_cpu.py"),
+           "--host", args.host, "--target", args.target,
+           "--pack", args.pack, "--frequency", str(args.frequency)]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              timeout=120)
+        out = proc.stdout + proc.stderr
+    except Exception as exc:
+        return "inspect-fail", f"inspect_cpu error: {exc}"
+    for line in out.splitlines():
+        if line.startswith("CPU_STATE="):
+            state = line.split()[0].split("=", 1)[1]
+            return state, line
+    return "inspect-fail", out.strip().splitlines()[-1:] and \
+        out.strip().splitlines()[-1] or "inspect_cpu produced no output"
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--artifacts-dir", required=True,
@@ -172,6 +195,11 @@ def main():
                     help="also flash special images (LDROM/Secure/"
                          "NonSecure/NuBL/XOM/Loader); default: skip "
                          "them, they can lock up the target")
+    ap.add_argument("--inspect-cpu", choices=["never", "no-uart", "all"],
+                    default="no-uart",
+                    help="attach after the UART window and record CPU "
+                         "state (fault/lockup/sleep/loop/running) via "
+                         "inspect_cpu.py; default: only for no-uart")
     ap.add_argument("--list-only", action="store_true",
                     help="print the selected images and exit (no board)")
     args = ap.parse_args()
@@ -265,6 +293,17 @@ def main():
         print(f"--- UART ({len(data)} bytes, {args.run_seconds:.0f}s window)"
               f" [{rec['status']}]:", flush=True)
         print(text if text.strip() else "(no output)", flush=True)
+        if args.inspect_cpu == "all" or \
+                (args.inspect_cpu == "no-uart"
+                 and rec["status"] == "no-uart"):
+            cpu_state, cpu_detail = inspect_one(args)
+            rec["cpu_state"] = cpu_state
+            rec["cpu_detail"] = cpu_detail
+            if rec["status"] == "no-uart":
+                # Refine: no-uart-fault / -lockup / -sleep / -loop /
+                # -running / -halted / -inspect-fail
+                rec["status"] = f"no-uart-{cpu_state}"
+            print(f"--- CPU: {cpu_detail}", flush=True)
         results.append(rec)
 
     uart.close()
@@ -285,10 +324,12 @@ def main():
              f"shard {args.shard_index}/{args.shard_count})", "",
              f"{len(results)} image(s) in {elapsed:.0f}s: "
              + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
-             "", "| status | image | UART bytes |", "|---|---|---|"]
+             "", "| status | image | UART bytes | CPU state |",
+             "|---|---|---|---|"]
     for r in results:
         lines.append(f"| {r['status']}{' (special)' if r['special'] else ''}"
-                     f" | `{r['path']}` | {r.get('uart_bytes', '-')} |")
+                     f" | `{r['path']}` | {r.get('uart_bytes', '-')} "
+                     f"| {r.get('cpu_state', '-')} |")
     lines += ["", "### UART output per image", ""]
     for r in results:
         lines += [f"#### {r['path']} [{r['status']}]", "```",
