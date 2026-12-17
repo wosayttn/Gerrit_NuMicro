@@ -78,20 +78,18 @@
         }
     },
     "MS70": {
-        "M251": {
-            "GerritRepoName": "M251/bsp.git",
+        "M3360": {
+            "GerritRepoName": "M3360/bsp.git",
             "Workflow": [
-                "NuEclipse",
                 "VSCode",
                 "IAR",
                 "MDK5",
                 "CodeAnalysis"
             ]
         },
-        "M253": {
-            "GerritRepoName": "M253/bsp.git",
+        "M3351": {
+            "GerritRepoName": "M3351/bsp.git",
             "Workflow": [
-                "NuEclipse",
                 "VSCode",
                 "IAR",
                 "MDK5",
@@ -118,9 +116,20 @@
                 "CodeAnalysis"
             ]
         },
-        "M3351": {
-            "GerritRepoName": "M3351/bsp.git",
+        "M251": {
+            "GerritRepoName": "M251/bsp.git",
             "Workflow": [
+                "NuEclipse",
+                "VSCode",
+                "IAR",
+                "MDK5",
+                "CodeAnalysis"
+            ]
+        },
+        "M253": {
+            "GerritRepoName": "M253/bsp.git",
+            "Workflow": [
+                "NuEclipse",
                 "VSCode",
                 "IAR",
                 "MDK5",
