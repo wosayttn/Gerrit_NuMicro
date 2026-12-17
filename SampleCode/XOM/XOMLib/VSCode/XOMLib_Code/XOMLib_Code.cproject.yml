@@ -51,9 +51,9 @@ project:
           C-CPP:
             - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections
             - -Wall
-            - -mno-unaligned-access
+            - -mno-unaligned-access -fno-exceptions -fno-rtti
           Link:
-            - -mthumb
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
             - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: ./XOMLib_Code.scf
