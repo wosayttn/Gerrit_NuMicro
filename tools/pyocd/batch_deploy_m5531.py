@@ -12,9 +12,16 @@ For each .bin produced by the VSCode build workflow (the
      and resumed by fast_flash, so this is its boot/run output
   4. print the UART output, classify the result, move to the next
 
-One failure never stops the batch. Results are written as JSON and a
-Markdown summary (also appended to $GITHUB_STEP_SUMMARY by the
-workflow). Classification per image:
+One failure never stops the batch, but --max-consecutive-flash-fail
+(default 5) aborts it: that many flash failures in a row almost
+certainly means the target locked up, and grinding through the rest
+would only produce flash-fail rows (run #10 burned ~15 min on seven
+consecutive "No cores were discovered" failures, then hit the
+350-minute job timeout at image 271/452). Results are written as
+JSON and a Markdown summary (also appended to $GITHUB_STEP_SUMMARY
+by the workflow) after every image, so a job timeout or abort still
+leaves a partial summary instead of losing the whole run (run #10
+produced no summary at all). Classification per image:
 
   ok          flashed, UART produced output
   no-uart     flashed, no UART output within the run window
@@ -167,6 +174,49 @@ def inspect_one(args):
         out.strip().splitlines()[-1] or "inspect_cpu produced no output"
 
 
+def write_results(results, args, t_batch, total, complete,
+                  aborted_reason=""):
+    """Write JSON + Markdown summary for the results so far.
+
+    Called after every image: a full pass runs for hours, and if the
+    CI job hits its timeout the summary must already exist on disk
+    for the workflow's always() publish/upload steps to pick up.
+    """
+    elapsed = time.monotonic() - t_batch
+    counts = {}
+    for r in results:
+        counts[r["status"]] = counts.get(r["status"], 0) + 1
+    Path(args.results_json).write_text(json.dumps(
+        {"context": args.context, "shard_index": args.shard_index,
+         "shard_count": args.shard_count,
+         "elapsed_seconds": round(elapsed), "counts": counts,
+         "complete": complete, "aborted_reason": aborted_reason,
+         "not_run": total - len(results), "results": results},
+        indent=1))
+    state = "" if complete else (
+        f" **INCOMPLETE** ({len(results)}/{total} images"
+        + (f", aborted: {aborted_reason}" if aborted_reason else "")
+        + ")")
+    lines = [f"## M5531 deploy results (context={args.context}, "
+             f"shard {args.shard_index}/{args.shard_count})", "",
+             f"{len(results)} image(s) in {elapsed:.0f}s: "
+             + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+             + state,
+             "", "| status | image | UART bytes | CPU state |",
+             "|---|---|---|---|"]
+    for r in results:
+        lines.append(f"| {r['status']}{' (special)' if r['special'] else ''}"
+                     f" | `{r['path']}` | {r.get('uart_bytes', '-')} "
+                     f"| {r.get('cpu_state', '-')} |")
+    lines += ["", "### UART output per image", ""]
+    for r in results:
+        lines += [f"#### {r['path']} [{r['status']}]", "```",
+                  (r.get("uart") or r.get("detail") or "(no output)").strip()
+                  or "(no output)", "```", ""]
+    Path(args.summary_md).write_text("\n".join(lines))
+    return counts, elapsed
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--artifacts-dir", required=True,
@@ -200,6 +250,9 @@ def main():
                     help="attach after the UART window and record CPU "
                          "state (fault/lockup/sleep/loop/running) via "
                          "inspect_cpu.py; default: only for no-uart")
+    ap.add_argument("--max-consecutive-flash-fail", type=int, default=5,
+                    help="abort after this many flash failures in a "
+                         "row (target likely locked up); 0 = never abort")
     ap.add_argument("--list-only", action="store_true",
                     help="print the selected images and exit (no board)")
     args = ap.parse_args()
@@ -244,6 +297,14 @@ def main():
         print(f"cannot connect to TCP2UART {args.host}:{args.uart_port}: {exc}")
         return 1
     t_batch = time.monotonic()
+    consecutive_flash_fail = 0
+    aborted_reason = ""
+
+    def record(rec):
+        results.append(rec)
+        write_results(results, args, t_batch, len(bins),
+                      complete=False)
+
     for idx, bin_path in enumerate(bins, 1):
         rel = str(bin_path.relative_to(root))
         size = bin_path.stat().st_size
@@ -257,13 +318,13 @@ def main():
                               "program); skipped by default, use "
                               "--include-special to flash")
             print(f"--- skipped-special: {rec['detail']}", flush=True)
-            results.append(rec)
+            record(rec)
             continue
         if size == 0 or size > APROM_SIZE:
             rec.update(status="skipped",
                        detail=f"size {size} outside APROM 2 MB")
             print(f"--- skipped: {rec['detail']}", flush=True)
-            results.append(rec)
+            record(rec)
             continue
 
         t_flash = time.monotonic()
@@ -273,8 +334,20 @@ def main():
             rec.update(status="flash-fail", detail=tail)
             print(f"--- flash-fail after {rec['flash_seconds']}s\n{tail}",
                   flush=True)
-            results.append(rec)
+            record(rec)
+            consecutive_flash_fail += 1
+            if (args.max_consecutive_flash_fail
+                    and consecutive_flash_fail
+                    >= args.max_consecutive_flash_fail):
+                aborted_reason = (
+                    f"{consecutive_flash_fail} consecutive flash "
+                    "failures; target likely locked up, remaining "
+                    "images not attempted")
+                print(f"--- aborting batch: {aborted_reason}",
+                      flush=True)
+                break
             continue
+        consecutive_flash_fail = 0
         # Keep UART from just before the target was resumed (boot
         # print can precede fast_flash exit by seconds while the
         # session closes over a high-latency link), then run the
@@ -304,38 +377,17 @@ def main():
                 # -running / -halted / -inspect-fail
                 rec["status"] = f"no-uart-{cpu_state}"
             print(f"--- CPU: {cpu_detail}", flush=True)
-        results.append(rec)
+        record(rec)
 
     uart.close()
-    elapsed = time.monotonic() - t_batch
-    counts = {}
-    for r in results:
-        counts[r["status"]] = counts.get(r["status"], 0) + 1
-    print(f"\n=== batch done: {len(results)} image(s) in {elapsed:.0f}s; "
-          + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
+    counts, elapsed = write_results(
+        results, args, t_batch, len(bins),
+        complete=not aborted_reason, aborted_reason=aborted_reason)
+    print(f"\n=== batch {'aborted' if aborted_reason else 'done'}: "
+          f"{len(results)}/{len(bins)} image(s) in {elapsed:.0f}s; "
+          + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
+          + (f"; {aborted_reason}" if aborted_reason else ""),
           flush=True)
-
-    Path(args.results_json).write_text(json.dumps(
-        {"context": args.context, "shard_index": args.shard_index,
-         "shard_count": args.shard_count, "elapsed_seconds": round(elapsed),
-         "counts": counts, "results": results}, indent=1))
-
-    lines = [f"## M5531 deploy results (context={args.context}, "
-             f"shard {args.shard_index}/{args.shard_count})", "",
-             f"{len(results)} image(s) in {elapsed:.0f}s: "
-             + ", ".join(f"{k}={v}" for k, v in sorted(counts.items())),
-             "", "| status | image | UART bytes | CPU state |",
-             "|---|---|---|---|"]
-    for r in results:
-        lines.append(f"| {r['status']}{' (special)' if r['special'] else ''}"
-                     f" | `{r['path']}` | {r.get('uart_bytes', '-')} "
-                     f"| {r.get('cpu_state', '-')} |")
-    lines += ["", "### UART output per image", ""]
-    for r in results:
-        lines += [f"#### {r['path']} [{r['status']}]", "```",
-                  (r.get("uart") or r.get("detail") or "(no output)").strip()
-                  or "(no output)", "```", ""]
-    Path(args.summary_md).write_text("\n".join(lines))
     print(f"wrote {args.results_json} and {args.summary_md}", flush=True)
     return 0
 
