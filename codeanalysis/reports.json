@@ -98,6 +98,20 @@
     }
   },
   {
+    "branch": "MS70_M3360",
+    "file": "code-analysis-summary-MS70_M3360.html",
+    "stage1": {
+      "status": "Fail",
+      "misra": null,
+      "cppcheck": null
+    },
+    "stage2": {
+      "status": "Skipped",
+      "misra": null,
+      "cppcheck": null
+    }
+  },
+  {
     "branch": "MS70_M5531",
     "file": "code-analysis-summary-MS70_M5531.html",
     "stage1": {

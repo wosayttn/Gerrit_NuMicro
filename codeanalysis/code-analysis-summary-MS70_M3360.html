@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cppcheck Summary</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 24px;
+            font-family: Segoe UI, Arial, sans-serif;
+            background: #f5f7fb;
+            color: #1f2937;
+        }
+        .container {
+            max-width: 1280px;
+            margin: 0 auto;
+            background: #ffffff;
+            border: 1px solid #d0d7de;
+            border-radius: 10px;
+            box-shadow: 0 1px 3px rgba(31, 41, 55, 0.08);
+            overflow: hidden;
+        }
+        .header {
+            padding: 18px 22px;
+            background: #0f172a;
+            color: #f8fafc;
+            font-size: 24px;
+            font-weight: 700;
+        }
+        .content {
+            padding: 20px;
+            display: grid;
+            gap: 20px;
+        }
+        .stage-section {
+            border: 1px solid #d0d7de;
+            border-radius: 10px;
+            overflow: hidden;
+            background: #ffffff;
+        }
+        .stage-title {
+            margin: 0;
+            padding: 14px 18px;
+            background: #e2e8f0;
+            color: #0f172a;
+            font-size: 22px;
+            font-weight: 700;
+        }
+        .stage-grid {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: 0;
+        }
+        .stage-panel {
+            border-top: 1px solid #d0d7de;
+            padding: 16px 18px;
+            min-height: auto;
+            background: #ffffff;
+        }
+        .scope-panel {
+            min-height: auto;
+        }
+        .panel-title {
+            margin: 0 0 12px 0;
+            font-size: 18px;
+            font-weight: 700;
+            color: #0f172a;
+        }
+        .subsection-title {
+            margin: 14px 0 8px 0;
+            font-size: 15px;
+            font-weight: 700;
+            color: #1e293b;
+        }
+        .summary-line {
+            white-space: pre-wrap;
+            word-break: break-word;
+            line-height: 1.55;
+            font-family: Consolas, 'Courier New', monospace;
+            font-size: 13px;
+        }
+        .summary-blank {
+            height: 0.8em;
+        }
+        .scope-list {
+            margin: 0;
+            padding-left: 22px;
+            line-height: 1.6;
+        }
+        .scope-list li {
+            margin: 2px 0;
+        }
+        .graph-row {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 8px 0;
+        }
+        .graph-stage-name {
+            font-weight: 600;
+            min-width: 80px;
+            font-size: 14px;
+        }
+        .graph-bar-track {
+            flex: 1;
+            height: 22px;
+            background: #f1f5f9;
+            border-radius: 6px;
+            overflow: hidden;
+            border: 1px solid #e2e8f0;
+        }
+        .graph-bar {
+            height: 100%;
+            border-radius: 6px;
+            transition: width 0.3s ease;
+        }
+        .graph-bar.status-pass {
+            width: 100%;
+            background: linear-gradient(90deg, #86efac, #22c55e);
+        }
+        .graph-bar.status-fail {
+            width: 100%;
+            background: linear-gradient(90deg, #fca5a5, #ef4444);
+        }
+        .graph-bar.status-skipped {
+            width: 30%;
+            background: linear-gradient(90deg, #e5e7eb, #9ca3af);
+        }
+        .graph-icon {
+            font-size: 18px;
+            min-width: 22px;
+            text-align: center;
+        }
+        .graph-icon.status-pass {
+            color: #16a34a;
+        }
+        .graph-icon.status-fail {
+            color: #dc2626;
+        }
+        .graph-icon.status-skipped {
+            color: #9ca3af;
+        }
+        .graph-label {
+            font-size: 13px;
+            font-weight: 600;
+            min-width: 130px;
+        }
+        .graph-label.status-pass {
+            color: #166534;
+        }
+        .graph-label.status-fail {
+            color: #991b1b;
+        }
+        .graph-label.status-skipped {
+            color: #6b7280;
+        }
+        .status-pass {
+            background: #dcfce7;
+            color: #166534;
+        }
+        .status-fail {
+            background: #fee2e2;
+            color: #991b1b;
+        }
+        .status-skipped {
+            background: #f3f4f6;
+            color: #6b7280;
+        }
+        @media (max-width: 900px) {
+            .stage-grid {
+                grid-template-columns: 1fr;
+            }
+            .stage-panel {
+                min-height: auto;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">Summary</div>
+        <div class="content"><section class="stage-section"><h2 class="stage-title">Graph</h2><div class="stage-grid"><section class="stage-panel"><div class="graph-row"><span class="graph-stage-name">Stage1</span><div class="graph-bar-track"><div class="graph-bar status-fail"></div></div><span class="graph-icon status-fail">&#x2716;</span><span class="graph-label status-fail">Violations Found</span></div><div class="graph-row"><span class="graph-stage-name">Stage2</span><div class="graph-bar-track"><div class="graph-bar status-skipped"></div></div><span class="graph-icon status-skipped">&#x25CB;</span><span class="graph-label status-skipped">Not Executed</span></div></section></div></section><section class="stage-section"><h2 class="stage-title">Violations File Scope</h2><div class="stage-grid"><section class="stage-panel scope-panel"><div class="summary-line">No violation files.</div></section></div></section><section class="stage-section"><h2 class="stage-title">Stage1</h2><div class="stage-grid"><section class="stage-panel scope-panel"><h3 class="panel-title">Scope</h3><ul class="scope-list"><li>Library/StdDriver</li></ul><div class="summary-blank"></div>
+<div class="subsection-title">Overview</div>
+<div class="summary-line">Report source: Gerrit_NuMicro\output\cppcheck-report-stage1.txt</div>
+<div class="summary-line">Cppcheck XML report not found. Summary log was not generated.</div></section><section class="stage-panel"><h3 class="panel-title">CppCheck</h3><div class="summary-line">Status: Executed</div>
+<div class="summary-line">Return code: 1</div></section><section class="stage-panel"><h3 class="panel-title">MISRA-C Add-on</h3><div class="summary-line">No MISRA-C summary data available.</div></section></div></section><section class="stage-section"><h2 class="stage-title">Stage2</h2><div class="stage-grid"><section class="stage-panel scope-panel"><h3 class="panel-title">Scope</h3><div class="summary-line">No scope entries.</div></section><section class="stage-panel"><h3 class="panel-title">CppCheck</h3><div class="summary-line">Status: Skipped</div>
+<div class="summary-line">Return code: 0</div>
+<div class="summary-line">Note: [stage2] Scope file is empty. Skip stage.</div></section><section class="stage-panel"><h3 class="panel-title">MISRA-C Add-on</h3><div class="summary-line">Stage was not executed.</div></section></div></section></div>
+    </div>
+</body>
+</html>
