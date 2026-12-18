@@ -142,6 +142,18 @@ jobs:
           mkdir -p artifacts
           find . -not -path './artifacts/*' -path '*/SampleCode/*' -type f -name '*.bin' -exec cp --parents -t artifacts/ {} +
 
+          # Intel HEX alongside each .bin, converted from the link ELF
+          # (cproject output type stays bin; llvm-objcopy is on PATH from
+          # the vcpkg activation in the build step).
+          hex_count=0
+          while IFS= read -r elf; do
+            hex="artifacts/${elf%.elf}.hex"
+            mkdir -p "$(dirname "$hex")"
+            llvm-objcopy -O ihex "$elf" "$hex"
+            hex_count=$((hex_count + 1))
+          done < <(find . -not -path './artifacts/*' -path '*/SampleCode/*' -type f -name '*.elf')
+          echo "Generated $hex_count Intel HEX file(s)"
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:
