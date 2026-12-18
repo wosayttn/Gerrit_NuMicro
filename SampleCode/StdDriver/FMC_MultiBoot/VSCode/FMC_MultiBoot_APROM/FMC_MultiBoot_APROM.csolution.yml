@@ -4,12 +4,16 @@ solution:
   select-compiler:
     - compiler: AC6@>=5.19.0
     - compiler: GCC@>=10.3.1
+    - compiler: CLANG@>=17.0.1
   target-types:
     - type: ARMCLANG
       compiler: AC6
       device: Nuvoton::M252KG6AE
     - type: GNUC
       compiler: GCC
+      device: Nuvoton::M252KG6AE
+    - type: LLVM
+      compiler: CLANG
       device: Nuvoton::M252KG6AE
   build-types:
     - type: Base # build-type name, used in context with: .Base

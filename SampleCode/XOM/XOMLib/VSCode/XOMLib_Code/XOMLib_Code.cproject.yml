@@ -33,11 +33,21 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: XOMLib_Code.scf
       for-compiler: AC6
     - script: XOMLib_Code.ld
       for-compiler: GCC
+    - script: XOMLib_Code.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -45,7 +55,7 @@ project:
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/ARM/startup_M251.c
           for-compiler: AC6
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/GCC/startup_M251.S
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/GCC/_syscalls.c
           for-compiler: GCC
     - group: Library
@@ -65,5 +75,8 @@ project:
               C:
                 - -mexecute-only
             - for-compiler: GCC
+              C:
+                - -mpure-code
+            - for-compiler: CLANG
               C:
                 - -mpure-code

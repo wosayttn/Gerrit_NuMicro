@@ -4,6 +4,7 @@ solution:
   select-compiler:
     - compiler: AC6@>=5.19.0
     - compiler: GCC@>=10.3.1
+    - compiler: CLANG@>=17.0.1
   build-types:
     - type: FreeRun        # build-type name, used in context with: .Release
       optimize: balanced   # balanced optimization
@@ -17,6 +18,9 @@ solution:
       device: Nuvoton::M258KE3AE
     - type: GNUC
       compiler: GCC
+      device: Nuvoton::M258KE3AE
+    - type: LLVM
+      compiler: CLANG
       device: Nuvoton::M258KE3AE
   projects:
     - project: NK_M258KE_LCD_TK_COLD_CHAIN.cproject.yml

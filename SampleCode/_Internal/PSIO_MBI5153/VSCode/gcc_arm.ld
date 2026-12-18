@@ -5,8 +5,9 @@ MEMORY
   RAM (rwx)  : ORIGIN = 0x20000000, LENGTH = 0x8000    /* 12k  */
 }
 
-/* Library configurations */
-GROUP(libgcc.a libc.a libm.a libnosys.a)
+/* Library configurations: archives are pulled in by the compiler driver
+ * (GCC specs / LLVM picolibc); a GROUP(libgcc.a ...) here breaks ld.lld,
+ * which has no libgcc/libnosys in the picolibc sysroot. */
 
 /* Linker script to place sections and symbol values. Should be used together
  * with other linker script that defines memory regions FLASH and RAM.
@@ -126,6 +127,9 @@ SECTIONS
 	.data : AT (__etext)
 	{
 		__data_start__ = .;
+		/* Picolibc/LLVM CRT0 symbols (inside the section, picolibc.ld form) */
+		PROVIDE(__data_start = .);
+		PROVIDE(__arm32_tls_tcb_offset = 8);
 		*(vtable)
 		*(.data*)
 
@@ -154,6 +158,8 @@ SECTIONS
 		. = ALIGN(4);
 		/* All data end */
 		__data_end__ = .;
+		PROVIDE(__data_size = __data_end__ - __data_start__);
+		PROVIDE(__data_source = LOADADDR(.data));
 
 	} > RAM
 
@@ -161,25 +167,74 @@ SECTIONS
 	{
 		. = ALIGN(4);
 		__bss_start__ = .;
+		PROVIDE(__bss_start = .);
 		*(.bss*)
 		*(COMMON)
 		. = ALIGN(4);
 		__bss_end__ = .;
+		PROVIDE(__bss_size = __bss_end__ - __bss_start__);
 	} > RAM
 
-	.heap (COPY):
+	/* TLS + GOT (LLVM/picolibc): errno and other thread-local data live in
+	 * .tdata/.tbss, and ld.lld emits a .got for TLS/GOT relocations. As
+	 * orphans these land after .stack_dummy with a Flash load address that
+	 * collides with .data's, producing a huge padded .bin; place them
+	 * explicitly in RAM in address order with an AT chain after .data.
+	 * picolibc crt0 initialises TLS from __tdata_source/__tls_base;
+	 * startup_M251.S copies .got from Flash for CLANG builds.
+	 * .noinit is NOLOAD so it gets no Flash load address. */
+	.tdata : AT (LOADADDR(.data) + SIZEOF(.data))
+	{
+		. = ALIGN(4);
+		*(.tdata)
+		*(.tdata.*)
+		*(.gnu.linkonce.td.*)
+		. = ALIGN(4);
+	} > RAM
+	PROVIDE(__tdata_source = LOADADDR(.tdata));
+	PROVIDE(__tdata_size = SIZEOF(.tdata));
+	.tbss :
+	{
+		. = ALIGN(4);
+		*(.tbss)
+		*(.tbss.*)
+		*(.gnu.linkonce.tb.*)
+		. = ALIGN(4);
+	} > RAM
+	PROVIDE(__tls_base = ADDR(.tdata));
+	PROVIDE(__tbss_offset = ADDR(.tbss) - ADDR(.tdata));
+	PROVIDE(__tbss_size = SIZEOF(.tbss));
+	.got : AT (LOADADDR(.tdata) + SIZEOF(.tdata))
+	{
+		. = ALIGN(4);
+		*(.got)
+		. = ALIGN(4);
+	} > RAM
+	PROVIDE(__got_source = LOADADDR(.got));
+	PROVIDE(__got_start = ADDR(.got));
+	PROVIDE(__got_size = SIZEOF(.got));
+	.noinit (NOLOAD) :
+	{
+		. = ALIGN(4);
+		*(.noinit)
+		*(.noinit.*)
+		. = ALIGN(4);
+	} > RAM
+	.heap (NOLOAD):
 	{
 		__HeapBase = .;
 		__end__ = .;
 		end = __end__;
 		KEEP(*(.heap*))
 		__HeapLimit = .;
+		PROVIDE(__heap_start = __HeapBase);
+		PROVIDE(__heap_end = __HeapLimit);
 	} > RAM
 
 	/* .stack_dummy section doesn't contains any symbols. It is only
 	 * used for linker to calculate size of stack sections, and assign
 	 * values to stack symbols later */
-	.stack_dummy (COPY):
+	.stack_dummy (NOLOAD):
 	{
 		KEEP(*(.stack*))
 	} > RAM
@@ -188,6 +243,9 @@ SECTIONS
 	 * size of stack_dummy section */
 	__StackTop = ORIGIN(RAM) + LENGTH(RAM);
 	__StackLimit = __StackTop - SIZEOF(.stack_dummy);
+PROVIDE(__stack_limit = __StackLimit);
+PROVIDE(__STACK_LIMIT = __StackLimit);
+PROVIDE(__INITIAL_SP = __StackTop);
 	PROVIDE(__stack = __StackTop);
 
 	/* Check if data + heap + stack exceeds RAM limit */

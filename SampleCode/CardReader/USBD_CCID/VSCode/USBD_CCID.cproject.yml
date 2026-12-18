@@ -32,11 +32,21 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: ../../../../Library/Device/Nuvoton/M251/Source/ARM/APROM.scf
       for-compiler: AC6
     - script: gcc_arm_ccid.ld
       for-compiler: GCC
+    - script: gcc_arm_ccid.ld
+      for-compiler: CLANG
   groups:
     - group: CMSIS
       files:
@@ -44,7 +54,7 @@ project:
         - file: ../../../../Library/Device/Nuvoton/M251/Source/ARM/startup_M251.c
           for-compiler: AC6
         - file: ../../../../Library/Device/Nuvoton/M251/Source/GCC/startup_M251.S
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
         - file: ../../../../Library/Device/Nuvoton/M251/Source/GCC/_syscalls.c
           for-compiler: GCC
     - group: User
@@ -65,4 +75,4 @@ project:
         - file: ../../../../Library/SmartcardLib/SmartcardLib.lib
           for-compiler: AC6
         - file: ../../../../Library/SmartcardLib/libsmartcard.a
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]

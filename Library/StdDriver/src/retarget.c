@@ -72,10 +72,12 @@ struct __FILE
     * required by the ARM C library low-level I/O retargeting interface. Their linkage is
     * part of the toolchain C runtime convention and cannot be made static.
   */
+#if !defined(__PICOLIBC__)
 /* cppcheck-suppress misra-c2012-8.4 */
 FILE __stdout;
 /* cppcheck-suppress misra-c2012-8.4 */
 FILE __stdin;
+#endif
 
 #if defined (__ARMCC_VERSION) || defined (__ICCARM__)
     int32_t SH_DoCommand(int32_t n32In_R0, int32_t n32In_R1, int32_t *pn32Out_R0);
@@ -129,6 +131,166 @@ int fputc(int ch, FILE *stream);
 char GetChar(void);
 void SendChar_ToUART(int ch);
 void SendChar(int ch);
+
+#if defined(__PICOLIBC__)
+/* LLVM Embedded Toolchain (picolibc): stdio goes through a FILE stream
+ * whose putc/getc hooks are SendChar/GetChar, not through fputc/_write
+ * retargeting. The plain-name POSIX syscalls below are what picolibc
+ * references (e.g. fopen needs open/close/lseek); they are weak ENOSYS
+ * stubs like the nosys stubs GCC builds get, as there is no filesystem
+ * on this target. Console I/O is unaffected. */
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+
+static int picolibc_putc(char c, FILE *file)
+{
+    (void)file;
+    SendChar((int)(unsigned char)c);
+    return (int)(unsigned char)c;
+}
+
+static int picolibc_getc(FILE *file)
+{
+    (void)file;
+    return (int)(unsigned char)GetChar();
+}
+
+static FILE __stdio = FDEV_SETUP_STREAM(picolibc_putc, picolibc_getc, NULL, _FDEV_SETUP_RW);
+FILE *const stdin   = &__stdio;
+FILE *const stdout  = &__stdio;
+FILE *const stderr  = &__stdio;
+
+__attribute__((weak)) int open(const char *path, int flags, ...)
+{
+    (void)path;
+    (void)flags;
+    errno = ENOSYS;
+    return -1;
+}
+
+__attribute__((weak)) int close(int fd)
+{
+    (void)fd;
+    errno = ENOSYS;
+    return -1;
+}
+
+__attribute__((weak)) ssize_t read(int fd, void *buf, size_t count)
+{
+    (void)fd;
+    (void)buf;
+    (void)count;
+    errno = ENOSYS;
+    return -1;
+}
+
+__attribute__((weak)) ssize_t write(int fd, const void *buf, size_t count)
+{
+    (void)fd;
+    (void)buf;
+    (void)count;
+    errno = ENOSYS;
+    return -1;
+}
+
+__attribute__((weak)) off_t lseek(int fd, off_t offset, int whence)
+{
+    (void)fd;
+    (void)offset;
+    (void)whence;
+    errno = ENOSYS;
+    return (off_t)-1;
+}
+
+__attribute__((weak)) int unlink(const char *path)
+{
+    (void)path;
+    errno = ENOSYS;
+    return -1;
+}
+
+__attribute__((weak)) void _exit(int status)
+{
+    (void)status;
+    for (;;) {}
+}
+
+/* GCC-built prebuilt archives (TKLib, SmartcardLib, XOMLib .a) contain
+ * switch tables that call the libgcc __gnu_thumb1_case_* helpers.
+ * compiler-rt does not provide them (clang uses its own case helpers),
+ * so supply the same semantics here: r0 = table index, lr = table base
+ * (return address), entry is a scaled offset from the table base. */
+__attribute__((naked)) void __gnu_thumb1_case_uqi(void)
+{
+    __asm volatile(
+        "push {r1}          \n"
+        "mov r1, lr         \n"
+        "lsrs r1, r1, #1    \n"
+        "lsls r1, r1, #1    \n"
+        "ldrb r1, [r1, r0]  \n"
+        "lsls r1, r1, #1    \n"
+        "add lr, r1         \n"
+        "pop {r1}           \n"
+        "bx lr              \n");
+}
+__attribute__((naked)) void __gnu_thumb1_case_sqi(void)
+{
+    __asm volatile(
+        "push {r1}          \n"
+        "mov r1, lr         \n"
+        "lsrs r1, r1, #1    \n"
+        "lsls r1, r1, #1    \n"
+        "ldrsb r1, [r1, r0] \n"
+        "lsls r1, r1, #1    \n"
+        "add lr, r1         \n"
+        "pop {r1}           \n"
+        "bx lr              \n");
+}
+__attribute__((naked)) void __gnu_thumb1_case_uhi(void)
+{
+    __asm volatile(
+        "push {r0, r1}      \n"
+        "mov r1, lr         \n"
+        "lsrs r1, r1, #1    \n"
+        "lsls r0, r0, #1    \n"
+        "lsls r1, r1, #1    \n"
+        "ldrh r1, [r1, r0]  \n"
+        "lsls r1, r1, #1    \n"
+        "add lr, r1         \n"
+        "pop {r0, r1}       \n"
+        "bx lr              \n");
+}
+__attribute__((naked)) void __gnu_thumb1_case_shi(void)
+{
+    __asm volatile(
+        "push {r0, r1}      \n"
+        "mov r1, lr         \n"
+        "lsrs r1, r1, #1    \n"
+        "lsls r0, r0, #1    \n"
+        "lsls r1, r1, #1    \n"
+        "ldrsh r1, [r1, r0] \n"
+        "lsls r1, r1, #1    \n"
+        "add lr, r1         \n"
+        "pop {r0, r1}       \n"
+        "bx lr              \n");
+}
+__attribute__((naked)) void __gnu_thumb1_case_si(void)
+{
+    __asm volatile(
+        "push {r0, r1}      \n"
+        "mov r1, lr         \n"
+        "adds r1, #2        \n"
+        "lsrs r1, r1, #2    \n"
+        "lsls r0, r0, #2    \n"
+        "lsls r1, r1, #2    \n"
+        "ldr r0, [r1, r0]   \n"
+        "adds r0, r0, r1    \n"
+        "mov lr, r0         \n"
+        "pop {r0, r1}       \n"
+        "mov pc, lr         \n");
+}
+#endif /* defined(__PICOLIBC__) */
 enum { r0, r1, r2, r3, r12, lr, pc, psr};
 
 
@@ -618,7 +780,7 @@ size_t __write(int handle, const unsigned char *buffer, size_t size)
     return nChars;
 }
 
-#else
+#elif !defined(__PICOLIBC__)
 int fputc(int ch, FILE *stream)
 {
     (void)stream;
@@ -628,7 +790,7 @@ int fputc(int ch, FILE *stream)
 
 #endif
 
-#if defined ( __GNUC__ ) && !defined (__ARMCC_VERSION)
+#if defined ( __GNUC__ ) && !defined (__ARMCC_VERSION) && !defined (__PICOLIBC__)
 
 #if defined (OS_USE_SEMIHOSTING)
 
@@ -666,7 +828,7 @@ int _read(int fd, char *ptr, int len)
 
 #endif
 
-#else
+#elif !defined (__PICOLIBC__)
 
 /**
  * @brief      Get character from UART debug port or semihosting input

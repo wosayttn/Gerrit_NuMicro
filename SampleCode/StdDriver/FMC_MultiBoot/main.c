@@ -10,6 +10,61 @@
 #include <stdio.h>
 #include "NuMicro.h"
 
+#if defined(__PICOLIBC__) && defined(__LDROM__)
+/* LDROM is only 4 KB and the armv6m picolibc printf is the double-float
+ * variant (vfprintf + Ryu dtoa, ~6 KB; there is no iprintf in this
+ * runtime). This code only prints strings and %X, so use a tiny local
+ * formatter instead of printf. */
+#include <stdarg.h>
+static int ldrom_printf(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    for (; *fmt; fmt++)
+    {
+        if (*fmt != '%')
+        {
+            putchar(*fmt);
+            continue;
+        }
+        fmt++;
+        if (*fmt == 'X' || *fmt == 'x')
+        {
+            uint32_t v = va_arg(ap, uint32_t);
+            char buf[9];
+            int i = 0;
+            if (v == 0)
+                buf[i++] = '0';
+            while (v)
+            {
+                uint32_t d = v & 0xFU;
+                buf[i++] = (char)(d < 10 ? '0' + d : 'A' + d - 10);
+                v >>= 4;
+            }
+            while (i > 0)
+                putchar(buf[--i]);
+        }
+        else if (*fmt == 's')
+        {
+            const char *s = va_arg(ap, const char *);
+            while (*s)
+                putchar(*s++);
+        }
+        else if (*fmt == 'c')
+        {
+            putchar(va_arg(ap, int));
+        }
+        else
+        {
+            putchar(*fmt);
+        }
+    }
+    va_end(ap);
+    return 0;
+}
+#define printf ldrom_printf
+#endif
+
 
 void SYS_Init(void)
 {

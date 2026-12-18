@@ -42,6 +42,14 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
     - setup: Options for Calibration
       for-context: .Calibration
       output:
@@ -80,6 +88,14 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   linker:
     - script: TK_FreeRun.scf
       for-context: .FreeRun
@@ -90,9 +106,18 @@ project:
     - script: gcc_arm.ld
       for-context: .FreeRun
       for-compiler: GCC
+
+    - script: gcc_arm.ld
+
+      for-context: .FreeRun
+
+      for-compiler: CLANG
     - script: gcc_arm.ld
       for-context: .Calibration
       for-compiler: GCC
+    - script: gcc_arm.ld
+      for-context: .Calibration
+      for-compiler: CLANG
   groups:
     - group: Startup
       files:
@@ -100,7 +125,7 @@ project:
         - file: ../../../../Library/Device/Nuvoton/M251/Source/ARM/startup_M251.c
           for-compiler: AC6
         - file: ../../../../Library/Device/Nuvoton/M251/Source/GCC/startup_M251.S
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
         - file: ../../../../Library/Device/Nuvoton/M251/Source/GCC/_syscalls.c
           for-compiler: GCC
     - group: Library
@@ -109,7 +134,7 @@ project:
         - file: ../../../../Library/TKLib/TKLib_FreeRun.lib
           for-compiler: AC6
         - file: ../../../../Library/TKLib/libTKLib_FreeRun.a
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
     - group: Source
       for-context: .FreeRun
       files:
@@ -146,7 +171,7 @@ project:
         - file: ../../../../Library/TKLib/TKLib_Calibration.lib
           for-compiler: AC6
         - file: ../../../../Library/TKLib/libTKLib_Calibration.a
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
     - group: Source
       for-context: .Calibration
       files:

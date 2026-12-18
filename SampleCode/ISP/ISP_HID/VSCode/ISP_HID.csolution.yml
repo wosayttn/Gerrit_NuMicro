@@ -3,6 +3,7 @@ solution:
   created-for: CMSIS-Toolbox@2.4.0
   select-compiler:
     - compiler: AC6@>=5.19.0
+    - compiler: CLANG@>=17.0.1
   build-types:
     - type: Release         # build-type name, used in context with: .Release
       optimize: size        # optimize for size
@@ -10,6 +11,9 @@ solution:
   target-types:
     - type: ARMCLANG
       compiler: AC6
+      device: Nuvoton::M252KG6AE
+    - type: LLVM
+      compiler: CLANG
       device: Nuvoton::M252KG6AE
   projects:
     - project: ISP_HID.cproject.yml

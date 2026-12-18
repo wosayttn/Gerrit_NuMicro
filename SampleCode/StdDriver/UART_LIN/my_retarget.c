@@ -54,8 +54,10 @@ struct __FILE
 
 #endif /* !(defined(__ICCARM__) && (__VER__ >= 6010000)) */
 
+#if !defined(__PICOLIBC__)
 FILE __stdout;
 FILE __stdin;
+#endif
 
 #if defined (__ARMCC_VERSION) || defined (__ICCARM__)
     extern int32_t SH_DoCommand(int32_t n32In_R0, int32_t n32In_R1, int32_t *pn32Out_R0);
@@ -74,7 +76,7 @@ int IsDebugFifoEmpty(void);
 void _ttywrch(int ch);
 int fputc(int ch, FILE *stream);
 
-#if defined ( __GNUC__ ) && !defined (__ARMCC_VERSION)
+#if defined ( __GNUC__ ) && !defined (__ARMCC_VERSION) && !defined (__PICOLIBC__)
     #if !defined (OS_USE_SEMIHOSTING)
         int _read(int fd, char *ptr, int len);
     #endif
@@ -89,6 +91,45 @@ int fputc(int ch, FILE *stream);
 char GetChar(void);
 void SendChar_ToUART(int ch);
 void SendChar(int ch);
+
+#if defined(__PICOLIBC__)
+/* LLVM Embedded Toolchain (picolibc): stdio goes through a FILE stream
+ * whose putc/getc hooks are SendChar/GetChar, not fputc/_write
+ * retargeting. Weak plain-name POSIX stubs for what picolibc references
+ * (no filesystem on this target), like the nosys stubs GCC builds get. */
+#include <errno.h>
+#include <fcntl.h>
+#include <unistd.h>
+static int picolibc_putc(char c, FILE *file)
+{
+    (void)file;
+    SendChar((int)(unsigned char)c);
+    return (int)(unsigned char)c;
+}
+static int picolibc_getc(FILE *file)
+{
+    (void)file;
+    return (int)(unsigned char)GetChar();
+}
+static FILE __stdio = FDEV_SETUP_STREAM(picolibc_putc, picolibc_getc, NULL, _FDEV_SETUP_RW);
+FILE *const stdin   = &__stdio;
+FILE *const stdout  = &__stdio;
+FILE *const stderr  = &__stdio;
+__attribute__((weak)) int open(const char *path, int flags, ...)
+{ (void)path; (void)flags; errno = ENOSYS; return -1; }
+__attribute__((weak)) int close(int fd)
+{ (void)fd; errno = ENOSYS; return -1; }
+__attribute__((weak)) ssize_t read(int fd, void *buf, size_t count)
+{ (void)fd; (void)buf; (void)count; errno = ENOSYS; return -1; }
+__attribute__((weak)) ssize_t write(int fd, const void *buf, size_t count)
+{ (void)fd; (void)buf; (void)count; errno = ENOSYS; return -1; }
+__attribute__((weak)) off_t lseek(int fd, off_t offset, int whence)
+{ (void)fd; (void)offset; (void)whence; errno = ENOSYS; return (off_t)-1; }
+__attribute__((weak)) int unlink(const char *path)
+{ (void)path; errno = ENOSYS; return -1; }
+__attribute__((weak)) void _exit(int status)
+{ (void)status; for (;;) {} }
+#endif /* defined(__PICOLIBC__) */
 static volatile int32_t g_ICE_Conneced = 1;
 enum { r0, r1, r2, r3, r12, lr, pc, psr};
 
@@ -170,7 +211,7 @@ __attribute__((weak)) void HardFault_Handler(void)
        );
 }
 
-#else
+#elif !defined (__PICOLIBC__)
 
 int32_t SH_Return(int32_t n32In_R0, int32_t n32In_R1, int32_t *pn32Out_R0);
 int32_t SH_Return(int32_t n32In_R0, int32_t n32In_R1, int32_t *pn32Out_R0)
@@ -529,12 +570,14 @@ void _ttywrch(int ch)
  *
  *
  */
+#if !defined(__PICOLIBC__)
 int fputc(int ch, FILE *stream)
 {
     (void)stream;
     SendChar(ch);
     return ch;
 }
+#endif
 
 
 #if defined ( __GNUC__ ) && !defined (__ARMCC_VERSION)

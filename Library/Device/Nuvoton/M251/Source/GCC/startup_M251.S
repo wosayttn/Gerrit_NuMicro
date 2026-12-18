@@ -10,7 +10,7 @@
 	.syntax	unified
 	.arch	armv8-m.base
 
-	.section .stack
+	.section .stack,"aw",%nobits
 	.align	3
 #ifdef __STACK_SIZE
 	.equ	Stack_Size, __STACK_SIZE
@@ -25,7 +25,7 @@ __StackLimit:
 __StackTop:
 	.size	__StackTop, . - __StackTop
 
-	.section .heap
+	.section .heap,"aw",%nobits
 	.align	3
 #ifdef __HEAP_SIZE
 	.equ	Heap_Size, __HEAP_SIZE
@@ -277,6 +277,23 @@ Reset_Handler:
 	movw r1, 0x00000088
 	str	r1, [r0]
 
+
+#if defined(__clang__) && !defined(__ARMCC_VERSION)
+/* LLVM/picolibc: .got (TLS/GOT relocations) is placed in RAM with its
+ * initial values in Flash; copy it before any C code runs. picolibc
+ * crt0 (_start) copies .data/.tdata and zeroes .bss itself. */
+	ldr	r1, =__got_source
+	ldr	r2, =__got_start
+	ldr	r3, =__got_size
+	subs	r3, #4
+	blt	.L_got_done
+.L_got_loop:
+	ldr	r0, [r1, r3]
+	str	r0, [r2, r3]
+	subs	r3, #4
+	bge	.L_got_loop
+.L_got_done:
+#endif
 
 #ifndef __NO_SYSTEM_INIT
 	bl	SystemInit

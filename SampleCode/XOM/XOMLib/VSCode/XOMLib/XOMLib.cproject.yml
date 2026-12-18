@@ -33,13 +33,21 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
   groups:
     - group: Src
       files:
         - file: xomlib_ARMCLANG.c
           for-compiler: AC6
         - file: xomlib_GNUC.c
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
   executes:
     - execute: copy-lib
       run: ${CMAKE_COMMAND} -E copy $input$ $output$

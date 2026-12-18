@@ -30,6 +30,14 @@ project:
             - -Wl,--no-warn-rwx-segments
           C-CPP:
             - -Wmaybe-uninitialized
+        - for-compiler: CLANG
+          C:
+            - -std=gnu11
+          C-CPP:
+            - -mthumb -fmessage-length=0 -fsigned-char -ffunction-sections -fdata-sections -Wall -mno-unaligned-access -fno-exceptions -fno-rtti
+          Link:
+            - -mthumb -mno-unaligned-access -fno-exceptions -fno-rtti
+            - -Wl,--gc-sections,-Map="$elf()$.map"
     - setup: Options for FMC_MultiBoot_Base
       output:
         base-name: FMC_MultiBoot_Base
@@ -41,6 +49,10 @@ project:
           for-compiler: AC6
         - script: ./FMC_MultiBoot.ld
           for-compiler: GCC
+          define:
+            - FLASH_BASE: 0x0
+        - script: ./FMC_MultiBoot.ld
+          for-compiler: CLANG
           define:
             - FLASH_BASE: 0x0
     - setup: Options for FMC_MultiBoot_Boot0
@@ -62,6 +74,10 @@ project:
           for-compiler: GCC
           define:
             - FLASH_BASE: 0x4000
+        - script: ./FMC_MultiBoot.ld
+          for-compiler: CLANG
+          define:
+            - FLASH_BASE: 0x4000
     - setup: Options for FMC_MultiBoot_Boot1
       output:
         base-name: FMC_MultiBoot_Boot1
@@ -79,6 +95,10 @@ project:
           for-compiler: AC6
         - script: ./FMC_MultiBoot.ld
           for-compiler: GCC
+          define:
+            - FLASH_BASE: 0x8000
+        - script: ./FMC_MultiBoot.ld
+          for-compiler: CLANG
           define:
             - FLASH_BASE: 0x8000
     - setup: Options for FMC_MultiBoot_Boot2
@@ -100,6 +120,10 @@ project:
           for-compiler: GCC
           define:
             - FLASH_BASE: 0xC000
+        - script: ./FMC_MultiBoot.ld
+          for-compiler: CLANG
+          define:
+            - FLASH_BASE: 0xC000
     - setup: Options for FMC_MultiBoot_Boot3
       output:
         base-name: FMC_MultiBoot_Boot3
@@ -119,6 +143,10 @@ project:
           for-compiler: GCC
           define:
             - FLASH_BASE: 0x10000
+        - script: ./FMC_MultiBoot.ld
+          for-compiler: CLANG
+          define:
+            - FLASH_BASE: 0x10000
   groups:
     - group: CMSIS
       files:
@@ -126,7 +154,7 @@ project:
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/ARM/startup_M251.c
           for-compiler: AC6
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/GCC/startup_M251.S
-          for-compiler: GCC
+          for-compiler: [GCC, CLANG]
         - file: ../../../../../Library/Device/Nuvoton/M251/Source/GCC/_syscalls.c
           for-compiler: GCC
     - group: Library
