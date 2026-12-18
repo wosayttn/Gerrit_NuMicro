@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Batch-flash every build artifact to the M5531 board and capture UART.
 
-For each .bin produced by the VSCode build workflow (the
+For each .hex produced by the VSCode build workflow (the
 ``firmware-artifacts`` artifact, which preserves the SampleCode tree):
 
   1. print ``=== <path> ===``
-  2. flash it to APROM (0x00100000) with fast_flash.py --dormant
+  2. flash it with fast_flash.py --dormant (Intel HEX segment
+     addresses, APROM images at 0x00100000)
      through the Wi-Fi DAPLink board on the tailnet
   3. capture the target UART (TCP2UART, port 1234) for up to
      --run-seconds (default 10) after flashing; the target is reset
@@ -62,10 +63,10 @@ SPECIAL_RE = re.compile(
 
 
 def discover(root: Path, context: str, project_filter: str):
-    """All build-output .bin files: <proj>/VSCode/out/<name>/<COMP>/..."""
+    """All build-output .hex files: <proj>/VSCode/out/<name>/<COMP>/..."""
     bins = []
     for comp in CONTEXT_DIRS[context]:
-        bins += root.rglob(f"out/*/{comp}/**/*.bin")
+        bins += root.rglob(f"out/*/{comp}/**/*.hex")
     bins = sorted({b for b in bins if b.is_file()})
     if project_filter:
         bins = [b for b in bins if project_filter in str(b)]
@@ -126,8 +127,7 @@ def flash_one(bin_path, args):
            "--flm", "M5531_AP_2M.FLM",
            "--frequency", str(args.frequency),
            "--dormant",
-           "--host", args.host,
-           "--base", args.base]
+           "--host", args.host]
     # Stream output so we know when fast_flash reset+resumed the
     # target ("programmed, verified, target running"): UART bytes
     # before that belong to the previous image, which keeps running
@@ -236,7 +236,6 @@ def main():
                                                      "100.100.67.5"))
     ap.add_argument("--uart-port", type=int, default=1234)
     ap.add_argument("--target", default="m5531h2ljae")
-    ap.add_argument("--base", default="0x100000")
     ap.add_argument("--frequency", type=int, default=2000000)
     ap.add_argument("--flash-timeout", type=int, default=300)
     ap.add_argument("--results-json", default="deploy-results.json")
@@ -307,7 +306,17 @@ def main():
 
     for idx, bin_path in enumerate(bins, 1):
         rel = str(bin_path.relative_to(root))
-        size = bin_path.stat().st_size
+        # Intel HEX text is ~2.8x the image; size/span come from
+        # the parsed segments, not the file size.
+        try:
+            from fast_flash import load_image
+            segments = load_image(str(bin_path))
+            size = sum(len(d) for _, d in segments)
+            span = (segments[-1][0] + len(segments[-1][1])
+                    - segments[0][0])
+        except Exception as exc:
+            size, span = 0, APROM_SIZE + 1
+            print(f"--- hex parse failed: {exc}", flush=True)
         special = bool(SPECIAL_RE.search(rel))
         print(f"\n=== [{idx}/{len(bins)}] {rel} ({size} bytes"
               f"{', special image' if special else ''}) ===", flush=True)
@@ -320,9 +329,9 @@ def main():
             print(f"--- skipped-special: {rec['detail']}", flush=True)
             record(rec)
             continue
-        if size == 0 or size > APROM_SIZE:
+        if size == 0 or span > APROM_SIZE:
             rec.update(status="skipped",
-                       detail=f"size {size} outside APROM 2 MB")
+                       detail=f"image span {span} outside APROM 2 MB")
             print(f"--- skipped: {rec['detail']}", flush=True)
             record(rec)
             continue

@@ -16,8 +16,10 @@ Board firmware and target are unchanged; only the host flow differs.
 Expected round trips for a 7 KB image: well under 100.
 
 Usage:
-  fast_flash.py <file.bin> --pack NuMicroM23.pack [--target m2l31kidae]
-                [--base 0x0] [--host 100.100.67.5] [--dry-run]
+  fast_flash.py <file.hex> --pack NuMicroM23.pack [--target m2l31kidae]
+                [--host 100.100.67.5] [--dry-run]
+
+Intel HEX only: segment addresses come from the file.
 
 --dry-run loads the algorithm into SRAM and reads it back, reads PDID,
 and reports the estimated round trips. It does not erase or program.
@@ -36,6 +38,68 @@ from pyocd.core.session import Session
 from pyocd.target.pack.flash_algo import PackFlashAlgo
 
 CHUNK = 32768
+
+def parse_intel_hex(text):
+    """Parse Intel HEX into sorted, merged (address, bytes) segments.
+
+    Supports data (00), EOF (01), extended segment address (02),
+    extended linear address (04) and start-address records (03/05,
+    ignored). Every record checksum is validated.
+    """
+    segments = []
+    upper = 0
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if not line.startswith(":"):
+            raise ValueError(f"hex line {lineno}: missing ':'")
+        try:
+            rec = bytes.fromhex(line[1:])
+        except ValueError:
+            raise ValueError(f"hex line {lineno}: not hex") from None
+        if len(rec) < 5 or len(rec) != rec[0] + 5:
+            raise ValueError(f"hex line {lineno}: bad length")
+        if sum(rec) & 0xFF:
+            raise ValueError(f"hex line {lineno}: checksum mismatch")
+        count, addr, rtype = rec[0], (rec[1] << 8) | rec[2], rec[3]
+        data = rec[4:4 + count]
+        if rtype == 0x00:
+            segments.append((upper + addr, data))
+        elif rtype == 0x01:
+            break
+        elif rtype == 0x02:
+            upper = int.from_bytes(data, "big") << 4
+        elif rtype == 0x04:
+            upper = int.from_bytes(data, "big") << 16
+        elif rtype in (0x03, 0x05):
+            pass  # start address: not needed for flashing
+        else:
+            raise ValueError(f"hex line {lineno}: record type {rtype:#x}")
+    if not segments:
+        raise ValueError("hex file contains no data records")
+    segments.sort()
+    merged = []
+    for addr, data in segments:
+        if merged and addr <= merged[-1][0] + len(merged[-1][1]):
+            start, prev = merged[-1]
+            overlap = start + len(prev) - addr
+            if overlap > 0 and prev[-overlap:] != data[:overlap]:
+                raise ValueError(f"hex: conflicting data at 0x{addr:x}")
+            merged[-1] = (start, prev + data[overlap:])
+        else:
+            merged.append((addr, data))
+    # FLM ProgramPage works in 4-byte words: pad each segment.
+    return [(addr, data + b"\xff" * (-len(data) % 4))
+            for addr, data in merged]
+
+
+def load_image(path):
+    """Return [(address, bytes)] parsed from an Intel HEX file."""
+    if not path.lower().endswith(".hex"):
+        raise ValueError(f"only Intel HEX (.hex) is supported: {path}")
+    return parse_intel_hex(open(path, encoding="ascii").read())
+
 
 
 def algo_ram_region(ram_start, ram_size):
@@ -276,7 +340,6 @@ def main():
     ap.add_argument("--pack", required=True)
     ap.add_argument("--flm", default="M2L31_AP_512.FLM")
     ap.add_argument("--target", default="m2l31kidae")
-    ap.add_argument("--base", default="0x0")
     ap.add_argument("--host", default=None)
     ap.add_argument("--frequency", type=int, default=2000000,
                     help="SWD clock in Hz (default 2000000); "
@@ -295,10 +358,11 @@ def main():
                          "clock (default 5)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-    base = int(args.base, 0)
-    image = open(args.file, "rb").read()
-    if len(image) % 4:
-        image += b"\xff" * (4 - len(image) % 4)
+    segments = load_image(args.file)
+    image_size = sum(len(data) for _, data in segments)
+    print("image segments: " + ", ".join(
+        f"0x{addr:x}+{len(data)}" for addr, data in segments),
+        flush=True)
 
     t0 = time.monotonic()
     marks = [("start", t0, 0)]
@@ -453,12 +517,14 @@ def main():
         mark("algo_load")
 
         sector_size = layout["sector_size"]
-        first_sector = base - (base % sector_size)
-        sectors = list(range(first_sector, base + len(image), sector_size))
-        chunks = [(base + off, image[off:off + CHUNK])
-                  for off in range(0, len(image), CHUNK)]
+        sectors = sorted({s for addr, data in segments
+                          for s in range(addr - addr % sector_size,
+                                         addr + len(data), sector_size)})
+        chunks = [(addr + off, data[off:off + CHUNK])
+                  for addr, data in segments
+                  for off in range(0, len(data), CHUNK)]
         est = len(sectors) + len(chunks) * 2 + 3
-        print(f"image {len(image)} bytes: {len(sectors)} sector erase(s), "
+        print(f"image {image_size} bytes: {len(sectors)} sector erase(s), "
               f"{len(chunks)} program chunk(s), ~{est} algo calls",
               flush=True)
         if args.dry_run:
@@ -467,7 +533,7 @@ def main():
             buf = layout["page_buffers"][0]
             led(LED_ERASE)
             rc = call_algo(target, layout, layout["pc_init"],
-                           [base, 0, 0, layout["static_base"]])
+                           [segments[0][0], 0, 0, layout["static_base"]])
             assert rc == 0, f"Init rc={rc}"
             mark("init")
             for sector in sectors:
@@ -507,8 +573,10 @@ def main():
             if use_flm_verify:
                 print("verified via FLM Verify", flush=True)
             else:
-                data = bytes(target.read_memory_block8(base, len(image)))
-                assert data == image, "verify readback mismatch"
+                for addr, data in segments:
+                    got = bytes(target.read_memory_block8(addr, len(data)))
+                    assert got == data, \
+                        f"verify readback mismatch at 0x{addr:x}"
                 print("verified via readback", flush=True)
             mark("verify")
             rc = call_algo(target, layout, layout["pc_unInit"], [0])
