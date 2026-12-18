@@ -92,9 +92,9 @@
       "cppcheck": 0
     },
     "stage2": {
-      "status": "Fail",
+      "status": "Pass",
       "misra": 0,
-      "cppcheck": 1
+      "cppcheck": 0
     }
   },
   {
