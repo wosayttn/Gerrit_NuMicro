@@ -26,6 +26,7 @@ and reports the estimated round trips. It does not erase or program.
 """
 import argparse
 import io
+import re
 import struct
 import time
 import zipfile
@@ -37,7 +38,7 @@ from pyocd.core.memory_map import RamRegion
 from pyocd.core.session import Session
 from pyocd.target.pack.flash_algo import PackFlashAlgo
 
-CHUNK = 32768
+CHUNK = 32768  # program chunk; shrunk in main() for small-SRAM targets
 
 def parse_intel_hex(text):
     """Parse Intel HEX into sorted, merged (address, bytes) segments.
@@ -142,6 +143,29 @@ class CountingInterface:
     def read(self):
         self.reads += 1
         return self._inner.read()
+
+
+def pack_algo_ram(pack_path, flm_name, ram_start, ram_size):
+    """Cap RAM region to the pack's algorithm RAM window if smaller.
+
+    M251 declares RAMsize 0x4000 of its 0x8000 SRAM; placing the
+    algo/buffers outside that window hard-faults FLM Init (pyOCD's
+    own programmer respects the window and works).
+    """
+    with zipfile.ZipFile(pack_path) as z:
+        for pdsc in z.namelist():
+            if not pdsc.endswith(".pdsc"):
+                continue
+            text = z.read(pdsc).decode("utf-8", "ignore")
+            for m in re.finditer(
+                    r'<algorithm[^>]*name\s*=\s*"[^"]*'
+                    + re.escape(flm_name)
+                    + r'"[^>]*RAMstart\s*=\s*"(0x[0-9a-fA-F]+)"'
+                      r'[^>]*RAMsize\s*=\s*"(0x[0-9a-fA-F]+)"', text):
+                p_start, p_size = int(m.group(1), 16), int(m.group(2), 16)
+                if p_start == ram_start and p_size < ram_size:
+                    return ram_start, p_size
+    return ram_start, ram_size
 
 
 def load_algo(pack_path, flm_name, ram_start, ram_size):
@@ -494,6 +518,15 @@ def main():
         if ram is not None:
             ram_start, ram_size = ram.start, ram.length
         ram_start, ram_size = algo_ram_region(ram_start, ram_size)
+        ram_start, ram_size = pack_algo_ram(args.pack, args.flm,
+                                            ram_start, ram_size)
+        # Two page buffers + algo + stack must fit the RAM region;
+        # 32 KB buffers overflow small-SRAM parts (M251: 32 KB SRAM).
+        global CHUNK
+        CHUNK = 32768 if ram_size >= 0x20000 else \
+            16384 if ram_size >= 0x10000 else \
+            8192 if ram_size >= 0x8000 else \
+            4096 if ram_size >= 0x4000 else 512
         algo, layout = load_algo(args.pack, args.flm, ram_start, ram_size)
         try:
             pdid = f"0x{target.read32(0x40000000):08x}"
@@ -533,7 +566,7 @@ def main():
             buf = layout["page_buffers"][0]
             led(LED_ERASE, 0)
             rc = call_algo(target, layout, layout["pc_init"],
-                           [segments[0][0], 0, 0, layout["static_base"]])
+                           [segments[0][0], 0, 1, layout["static_base"]])  # fnc=1 (erase); M251 FLM faults on fnc=0
             assert rc == 0, f"Init rc={rc}"
             mark("init")
             for i, sector in enumerate(sectors):
