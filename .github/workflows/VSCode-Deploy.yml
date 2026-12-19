@@ -64,7 +64,7 @@ on:
       run_seconds:
         description: 'UART capture window per image, seconds'
         required: false
-        default: '10'
+        default: '5'
         type: text
       board_host:
         description: 'DAP board tailnet address'
