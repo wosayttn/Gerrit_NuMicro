@@ -372,7 +372,7 @@ def main():
     def mark(name):
         marks.append((name, time.monotonic(), rt_base + counter.writes))
 
-    def led(phase):
+    def led(phase, percent=None):
         # Board RGB LED phase indication; failures only warn
         # (set_led_phase swallows exceptions), never fail flashing.
         # CountingInterface passes this through via __getattr__.
@@ -384,7 +384,7 @@ def main():
                 session.target.flush()
             except Exception:
                 pass
-        counter.set_led_phase(phase)
+        counter.set_led_phase(phase, percent)
 
     # Connect with retries: M5531 (ADIv6) intermittently answers
     # WAIT/FAULT/No ACK during DebugPortSetup/Start, especially right
@@ -531,17 +531,18 @@ def main():
             print("dry-run: no erase/program performed", flush=True)
         else:
             buf = layout["page_buffers"][0]
-            led(LED_ERASE)
+            led(LED_ERASE, 0)
             rc = call_algo(target, layout, layout["pc_init"],
                            [segments[0][0], 0, 0, layout["static_base"]])
             assert rc == 0, f"Init rc={rc}"
             mark("init")
-            for sector in sectors:
+            for i, sector in enumerate(sectors):
+                led(LED_ERASE, int(10 * i / max(1, len(sectors))))
                 rc = call_algo(target, layout, layout["pc_erase_sector"],
                                [sector])
                 assert rc == 0, f"EraseSector 0x{sector:x} rc={rc}"
             mark("erase")
-            led(LED_PROGRAM)
+            led(LED_PROGRAM, 10)
             # Verify each chunk with the FLM Verify() while the chunk
             # is still in the SRAM buffer: one algo call instead of
             # reading the whole image back over the link. FLM Verify
@@ -549,7 +550,8 @@ def main():
             # Falls back to readback if the FLM has no Verify symbol
             # or the call errors.
             use_flm_verify = "pc_verify" in layout
-            for addr, chunk in chunks:
+            for i, (addr, chunk) in enumerate(chunks):
+                led(LED_PROGRAM, 10 + int(80 * i / max(1, len(chunks))))
                 target.write_memory_block8(buf, list(chunk))
                 rc = call_algo(target, layout, layout["pc_program_page"],
                                [addr, len(chunk), buf])
@@ -569,7 +571,7 @@ def main():
                         assert rc == addr + ((len(chunk) + 3) & ~3), \
                             f"Verify mismatch at 0x{rc:x}"
             mark("program")
-            led(LED_VERIFY)
+            led(LED_VERIFY, 90)
             if use_flm_verify:
                 print("verified via FLM Verify", flush=True)
             else:
@@ -578,6 +580,7 @@ def main():
                     assert got == data, \
                         f"verify readback mismatch at 0x{addr:x}"
                 print("verified via readback", flush=True)
+            led(LED_VERIFY, 100)
             mark("verify")
             rc = call_algo(target, layout, layout["pc_unInit"], [0])
             assert rc == 0, f"UnInit rc={rc}"

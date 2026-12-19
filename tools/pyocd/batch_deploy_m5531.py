@@ -9,7 +9,7 @@ For each .hex produced by the VSCode build workflow (the
      addresses, APROM images at 0x00100000)
      through the Wi-Fi DAPLink board on the tailnet
   3. capture the target UART (TCP2UART, port 1234) for up to
-     --run-seconds (default 10) after flashing; the target is reset
+     --run-seconds (default 5) after flashing; the target is reset
      and resumed by fast_flash, so this is its boot/run output
   4. print the UART output, classify the result, move to the next
 
@@ -38,7 +38,7 @@ produced no summary at all). Classification per image:
 Usage (CI and local VM alike; set DAPLINK_TUNNEL_PROXY=1 on the VM):
   batch_deploy_m5531.py --artifacts-dir artifacts --pack NuMicroM55_DFP.pack \
       [--context llvm|gcc|armclang|all] [--project-filter TEXT] \
-      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 10]
+      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 5]
 """
 import argparse
 import json
@@ -230,7 +230,7 @@ def main():
     ap.add_argument("--shard-count", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0,
                     help="max images to test (0 = all in shard)")
-    ap.add_argument("--run-seconds", type=float, default=10.0,
+    ap.add_argument("--run-seconds", type=float, default=5.0,
                     help="UART capture window after flashing each image")
     ap.add_argument("--host", default=os.environ.get("DAPLINK_HOST",
                                                      "100.100.67.5"))

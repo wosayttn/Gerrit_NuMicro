@@ -185,7 +185,7 @@ class ElaphureLinkInterface(Interface):
         length = (header[2] << 8) | header[3]
         return self._recv_exact(length) if length else b""
 
-    def set_led_phase(self, phase):
+    def set_led_phase(self, phase, percent=None):
         """Announce flashing phase to the board's RGB status LED.
 
         phase: LED_IDLE/LED_ERASE/LED_PROGRAM/LED_VERIFY. Must be
@@ -197,15 +197,29 @@ class ElaphureLinkInterface(Interface):
         """
         if self._sock is None or not self._led_supported:
             return
+        # percent: overall flashing progress for the LCD bar
+        # (firmware_ksdiy). Older firmware rejects the 2-byte
+        # payload; fall back to phase-only for the session.
+        if percent is not None and not getattr(self, "_progress_supported", True):
+            percent = None
         try:
-            self._sock.sendall(
-                bytes([EL_VENDOR_PREFIX, EL_LED_PHASE, 0, 1, phase & 0xFF]))
+            if percent is None:
+                payload = bytes([EL_VENDOR_PREFIX, EL_LED_PHASE, 0, 1,
+                                 phase & 0xFF])
+            else:
+                payload = bytes([EL_VENDOR_PREFIX, EL_LED_PHASE, 0, 2,
+                                 phase & 0xFF,
+                                 max(0, min(100, int(percent)))])
+            self._sock.sendall(payload)
             self._sock.settimeout(2.0)
             try:
                 resp = self._recv_exact(4)
             finally:
                 self._sock.settimeout(60.0)
             if resp[0] != EL_VENDOR_PREFIX or resp[1] != 0:
+                if percent is not None:
+                    self._progress_supported = False
+                    return self.set_led_phase(phase)
                 raise ConnectionError(f"led phase rejected: {resp.hex()}")
         except Exception as exc:  # LED must never break flashing
             self._led_supported = False
