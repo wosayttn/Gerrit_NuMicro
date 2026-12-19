@@ -30,6 +30,7 @@ import re
 import struct
 import time
 import zipfile
+import xml.etree.ElementTree as ET
 
 from elaphurelink_pyocd import (LED_ERASE, LED_IDLE, LED_PROGRAM,
                                 LED_VERIFY, ElaphureLinkInterface,
@@ -143,6 +144,79 @@ class CountingInterface:
     def read(self):
         self.reads += 1
         return self._inner.read()
+
+
+def pdsc_devices(pack_path):
+    """Parse PDSC device entries: name, ROM/RAM sizes, FLM + algo window.
+
+    The PDSC has no PDID field, so the actual part is identified by
+    probing ROM/RAM boundaries on the target and matching the sizes
+    against these entries instead of hardcoding a variant.
+
+    memory/algorithm elements inherit family -> subFamily -> device
+    (CMSIS-Pack spec): the M55 pack declares them only at subFamily
+    level, the M23 pack per device. A device-level element overrides
+    the inherited one with the same name (memory) or start (algorithm).
+    """
+    def collect(elem, mem, algo):
+        mem, algo = dict(mem), dict(algo)
+        for child in elem:
+            if child.tag == "memory" and (child.get("name")
+                                           or child.get("id")):
+                # M55 pack uses name=, M23 pack uses id=
+                mem[child.get("name") or child.get("id")] = child.attrib
+            elif child.tag == "algorithm" and child.get("start"):
+                algo[int(child.get("start"), 0)] = child.attrib
+        return mem, algo
+
+    devices = []
+    with zipfile.ZipFile(pack_path) as z:
+        for name in z.namelist():
+            if not name.endswith(".pdsc"):
+                continue
+            root = ET.fromstring(z.read(name))
+            for family in root.iter("family"):
+                fmem, falgo = collect(family, {}, {})
+                for sub in family.findall("subFamily"):
+                    smem, salgo = collect(sub, fmem, falgo)
+                    for dev in sub.findall("device"):
+                        mem, algo = collect(dev, smem, salgo)
+                        rom, ram = mem.get("IROM1"), mem.get("IRAM1")
+                        if not rom or not ram:
+                            continue
+                        rom_start = int(rom["start"], 0)
+                        # FLM for the IROM1 window; prefer default="1"
+                        # when several algorithms share the start.
+                        cand = [a for s, a in algo.items() if s == rom_start]
+                        cand.sort(key=lambda a: a.get("default") != "1")
+                        a = cand[0] if cand else None
+                        devices.append({
+                            "name": dev.get("Dname"),
+                            "rom_start": rom_start,
+                            "rom_size": int(rom["size"], 0),
+                            "ram_start": int(ram["start"], 0),
+                            "ram_size": int(ram["size"], 0),
+                            "flm": (a["name"].split("/")[-1]
+                                    if a and a.get("name") else None),
+                            "algo_ram_start": (int(a["RAMstart"], 0)
+                                               if a and a.get("RAMstart")
+                                               else None),
+                            "algo_ram_size": (int(a["RAMsize"], 0)
+                                              if a and a.get("RAMsize")
+                                              else None),
+                        })
+    return devices
+
+
+def probe_size(target, base, sizes):
+    """Largest size in sizes whose last word at base+size-4 reads OK."""
+    for size in sorted(set(sizes), reverse=True):
+        try:
+            target.read32(base + size - 4)
+            return size
+        except Exception:
+            continue
+    return None
 
 
 def pack_algo_ram(pack_path, flm_name, ram_start, ram_size):
@@ -518,6 +592,54 @@ def main():
         if ram is not None:
             ram_start, ram_size = ram.start, ram.length
         ram_start, ram_size = algo_ram_region(ram_start, ram_size)
+        # Identify the actual part: PDID for the record, then probe
+        # ROM/RAM boundaries and match against PDSC device entries.
+        # The --target variant may overstate SRAM/flash (csolution
+        # device vs the board actually wired up); trusting it puts
+        # the algo in nonexistent SRAM and hard-faults FLM Init.
+        try:
+            pdid_val = target.read32(0x40000000)
+        except Exception:
+            pdid_val = None
+        devices = pdsc_devices(args.pack)
+        same_ram = [d for d in devices if d["ram_start"] == ram_start]
+        ram_sizes = {d["ram_size"] for d in same_ram
+                     if d["ram_size"] <= ram_size}
+        actual_ram = (probe_size(target, ram_start, ram_sizes)
+                      if len(ram_sizes) > 1 else None)
+        if actual_ram and actual_ram < ram_size:
+            print(f"actual SRAM {actual_ram // 1024} KB "
+                  f"(target declares {ram_size // 1024} KB)", flush=True)
+            ram_size = actual_ram
+        rom_region = target.memory_map.get_default_region_of_type(
+            MemoryType.FLASH) if hasattr(
+                target.memory_map, "get_default_region_of_type") else None
+        if rom_region is not None and same_ram:
+            same_rom = [d for d in same_ram
+                        if d["rom_start"] == rom_region.start]
+            rom_sizes = {d["rom_size"] for d in same_rom}
+            actual_rom = (probe_size(target, rom_region.start, rom_sizes)
+                          if len(rom_sizes) > 1 else None)
+            # Same FLM family as requested (M251_AP_256 -> M251_AP_64):
+            # other families share ROM/RAM sizes in the same pack.
+            flm_family = args.flm.rsplit("_", 1)[0]
+            match = [d for d in same_rom
+                     if d["rom_size"] == actual_rom
+                     and d["ram_size"] == ram_size and d["flm"]
+                     and d["flm"].rsplit("_", 1)[0] == flm_family]
+            flms = {d["flm"] for d in match}
+            if actual_rom:
+                print(f"PDID={pdid_val and hex(pdid_val)} "
+                      f"actual ROM {actual_rom // 1024} KB / "
+                      f"RAM {ram_size // 1024} KB"
+                      + (f", PDSC match "
+                         f"{sorted(match, key=lambda d: not d['name'].startswith(flm_family[:3]))[0]['name']}"
+                         if match else ", no exact PDSC match"),
+                      flush=True)
+            if len(flms) == 1 and flms != {args.flm}:
+                print(f"FLM auto-selected {flms.pop()} "
+                      f"(was {args.flm})", flush=True)
+                args.flm = match[0]["flm"]
         ram_start, ram_size = pack_algo_ram(args.pack, args.flm,
                                             ram_start, ram_size)
         # Two page buffers + algo + stack must fit the RAM region;
