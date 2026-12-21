@@ -1,22 +1,33 @@
 name: VSCode Deploy
 
-# Flashes the VSCode build workflow's firmware-artifacts to the real
-# M5531 board (APROM 0x00100000) through the Wi-Fi DAPLink board on
-# the tailnet (100.100.67.5:3240 elaphureLink, UART on :1234), runs
-# each image for up to 10 s, and prints its path + UART output.
+# Standardized deploy for every NuMicro series: flashes the VSCode
+# build workflow's firmware-artifacts to the real target through a
+# Wi-Fi DAPLink board on the tailnet (elaphureLink :3240, UART on
+# :1234), runs each image for up to run_seconds (default 5) and
+# prints path + UART output. The series is NOT selected here:
+# tools/pyocd/batch_deploy.py connects to the DAP board, reads
+# REG_PDID at 0x40000000, identifies the series from its profile
+# table, downloads the matching CMSIS pack dynamically, and only
+# then flashes. Unknown PDID aborts; nothing is guess-flashed.
+# This file is identical on master (workflow_dispatch entry) and
+# on each MS70_M*_LLVM branch (tools come from the target branch);
+# keep the copies in sync.
 #
-# Manual trigger only: a full LLVM run is ~440 images; at roughly
-# 20-40 s flash + 10 s run each that is 4-6 hours, near the 6 h job
-# limit, and it occupies the single physical board. Use shard_count /
-# shard_index to split a full pass across several dispatches, or
-# project_filter / limit for a subset. Nothing runs on push.
+# Known boards (board_host input):
+#   100.67.155.22   KSDIY ESP32-S3, M5531 target (2026-12-21)
+#   100.110.165.43  M251/M258 target (2026-12-21)
+# PDID detection verifies whichever target is actually wired.
+#
+# Manual trigger only. Use shard_count / shard_index to split a
+# full pass, or project_filter / limit for a subset. Nothing runs
+# on push. Special images (LDROM/ISP/Secure/XOM, non-APROM-base)
+# are skipped by default.
 #
 # Required repository secret:
 #   TS_AUTHKEY - Tailscale auth key (ephemeral, reusable) so the
 #                runner can join the tailnet and reach the board.
-#                Create one at https://login.tailscale.com/admin/settings/keys
 #
-# The board and M5531 target must be powered on and wired.
+# The board and target must be powered on and wired.
 
 on:
   workflow_dispatch:
@@ -69,17 +80,17 @@ on:
       board_host:
         description: 'DAP board tailnet address'
         required: false
-        default: '100.100.67.5'
+        default: '100.67.155.22'
         type: text
       include_special:
-        description: 'Also flash special images (LDROM/Secure/NonSecure/NuBL/XOM/Loader); default skip, they can lock up the target'
+        description: 'Also flash special images (LDROM/ISP/Secure/XOM, non-APROM-base); default skip, they can lock up the target'
         required: false
         default: false
         type: boolean
 
 # One physical board: never run two deploys at once.
 concurrency:
-  group: deploy-m5531
+  group: deploy-${{ inputs.board_host }}
   cancel-in-progress: false
 
 permissions:
@@ -121,7 +132,7 @@ jobs:
         uses: tailscale/github-action@v4
         with:
           authkey: ${{ secrets.TS_AUTHKEY }}
-          hostname: github-deploy-m5531
+          hostname: github-deploy
 
       - name: Check board reachable
         run: |
@@ -145,17 +156,10 @@ jobs:
       - name: Install pyOCD
         run: pip install pyocd==0.47.0
 
-      - name: Download NuMicroM55 CMSIS pack
-        run: |
-          curl -fsSL -o NuMicroM55_DFP.pack \
-            https://raw.githubusercontent.com/OpenNuvoton/cmsis-packs/master/Nuvoton_DFP/Nuvoton.NuMicroM55_DFP.3.1.5.pack
-          ls -l NuMicroM55_DFP.pack
-
       - name: Flash each image and capture UART
         run: |
-          python tools/pyocd/batch_deploy_m5531.py \
+          python tools/pyocd/batch_deploy.py \
             --artifacts-dir artifacts \
-            --pack "$GITHUB_WORKSPACE/NuMicroM55_DFP.pack" \
             --context "${{ inputs.context }}" \
             --project-filter "${{ inputs.project_filter }}" \
             --shard-index "${{ inputs.shard_index }}" \

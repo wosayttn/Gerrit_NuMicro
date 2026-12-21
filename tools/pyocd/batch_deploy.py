@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""Batch-flash every build artifact to the M5531 board and capture UART.
+"""Batch-flash build artifacts to a NuMicro board and capture UART.
+
+One standardized deploy flow for every series (no per-series script
+or workflow): after connecting to the DAP board, the target series
+is detected from REG_PDID at 0x40000000, read through a generic
+Cortex-M pyOCD session before any CMSIS pack is installed. The
+matching series profile (SERIES_PROFILES below) then provides the
+CMSIS pack to download dynamically, the pyOCD target/FLM defaults,
+APROM base/size for special-image classification, and whether the
+DP needs ADIv6 dormant activation. An unknown PDID aborts with the
+PDID printed; nothing is flashed on a guess.
 
 For each .hex produced by the VSCode build workflow (the
 ``firmware-artifacts`` artifact, which preserves the SampleCode tree):
 
   1. print ``=== <path> ===``
-  2. flash it with fast_flash.py --dormant (Intel HEX segment
-     addresses, APROM images at 0x00100000)
-     through the Wi-Fi DAPLink board on the tailnet
+  2. flash it with fast_flash.py (Intel HEX segment addresses)
+     through the Wi-Fi DAPLink board
   3. capture the target UART (TCP2UART, port 1234) for up to
      --run-seconds (default 5) after flashing; the target is reset
      and resumed by fast_flash, so this is its boot/run output
@@ -15,30 +24,30 @@ For each .hex produced by the VSCode build workflow (the
 
 One failure never stops the batch, but --max-consecutive-flash-fail
 (default 5) aborts it: that many flash failures in a row almost
-certainly means the target locked up, and grinding through the rest
-would only produce flash-fail rows (run #10 burned ~15 min on seven
-consecutive "No cores were discovered" failures, then hit the
-350-minute job timeout at image 271/452). Results are written as
-JSON and a Markdown summary (also appended to $GITHUB_STEP_SUMMARY
-by the workflow) after every image, so a job timeout or abort still
-leaves a partial summary instead of losing the whole run (run #10
-produced no summary at all). Classification per image:
+certainly means the target locked up. Results are written as JSON
+and a Markdown summary after every image, so a job timeout or abort
+still leaves a partial summary. Classification per image:
 
   ok          flashed, UART produced output
   no-uart     flashed, no UART output within the run window
   flash-fail  fast_flash failed (connect/erase/program/verify)
-  skipped     image larger than APROM (2 MB) or empty
+  skipped     image larger than APROM or empty
   skipped-special
-              Secure/NonSecure/LDROM/NuBL/XOM/Loader image, not a
-              standalone APROM program; not flashed by default
-              because booting one from APROM can lock up the target
-              (DP alive, AP/core FAULT) and break the rest of the
-              batch. Pass --include-special to flash them anyway.
+              LDROM/ISP/Secure/NonSecure/NuBL/XOM/Loader image, or
+              any image whose HEX segments do not start at the
+              series APROM base / extend past APROM: not a
+              standalone APROM program, not flashed by default
+              because booting one from APROM can lock up the
+              target. Pass --include-special to flash anyway
+              (fast_flash programs the HEX addresses as-is).
 
 Usage (CI and local VM alike; set DAPLINK_TUNNEL_PROXY=1 on the VM):
-  batch_deploy_m5531.py --artifacts-dir artifacts --pack NuMicroM55_DFP.pack \
+  batch_deploy.py --artifacts-dir artifacts \
+      [--series auto|m251|m5531] [--pack PATH] \
       [--context llvm|gcc|armclang|all] [--project-filter TEXT] \
-      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 5]
+      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 5] \
+      [--host BOARD_HOST]
+  batch_deploy.py --detect-only --host BOARD_HOST
 """
 import argparse
 import json
@@ -51,15 +60,162 @@ import threading
 import time
 from pathlib import Path
 
-APROM_SIZE = 2 * 1024 * 1024
+REG_PDID = 0x40000000
+
+# Series profiles, keyed by --series name. Detection matches PDID
+# against (mask, values) rules; add a series by adding one entry
+# (M253/M3351/M55M1/NUC121 PDID encodings are not verified yet, so
+# they intentionally have no entry and fail cleanly as unknown).
+# PDID evidence:
+#   M251 family: BSP bpwm.c distinguishes M254/M256/M258 by
+#     PDID & 0xFF00 == 0x5400/0x5600/0x5800; real boards read
+#     0x00f25210 (M252) and 0x00f25841 (M258); matching uses
+#     the full 0x00F2xx00 prefix so random PDIDs cannot alias
+#     into this family. M251 == 0x00F25100 follows the encoding.
+#   M5531: real board reads 0xa2000060; matched on the top half
+#     until more variants are verified.
+SERIES_PROFILES = {
+    "m251": {
+        "label": "M251/M252/M254/M256/M258 (Cortex-M23)",
+        "pdid_mask": 0xFFFFFF00,
+        "pdid_values": {0x00F25100, 0x00F25200, 0x00F25400,
+                        0x00F25600, 0x00F25800},
+        "pack_name": "Nuvoton.NuMicroM23_DFP.1.0.10.pack",
+        "pack_url": "https://raw.githubusercontent.com/OpenNuvoton/"
+                    "cmsis-packs/master/Nuvoton_DFP/"
+                    "Nuvoton.NuMicroM23_DFP.1.0.10.pack",
+        "target": "m252kg6ae",
+        "flm": "M251_AP_256.FLM",
+        "aprom_base": 0x00000000,
+        "aprom_size": 256 * 1024,  # M252KG6AE, the csolution device
+        "dormant": False,  # ADIv5 DP
+    },
+    "m5531": {
+        "label": "M5531 (Cortex-M55)",
+        "pdid_mask": 0xFFFF0000,
+        "pdid_values": {0xA2000000},
+        "pack_name": "Nuvoton.NuMicroM55_DFP.3.1.5.pack",
+        "pack_url": "https://raw.githubusercontent.com/OpenNuvoton/"
+                    "cmsis-packs/master/Nuvoton_DFP/"
+                    "Nuvoton.NuMicroM55_DFP.3.1.5.pack",
+        "target": "m5531h2ljae",
+        "flm": "M5531_AP_2M.FLM",
+        "aprom_base": 0x00100000,
+        "aprom_size": 2 * 1024 * 1024,
+        "dormant": True,  # ADIv6 DP powers up dormant
+    },
+}
+
+
+def profile_for_pdid(pdid):
+    """(series_name, profile) for a PDID value, or (None, None)."""
+    for name, prof in SERIES_PROFILES.items():
+        if pdid & prof["pdid_mask"] in prof["pdid_values"]:
+            return name, prof
+    return None, None
+
+
+def read_pdid(host, frequency=2000000, attempts=2):
+    """Read REG_PDID through a generic Cortex-M session (no pack).
+
+    Tries a plain ADIv5-style connect first, then ADIv6 dormant
+    activation: a live DP must not get a second dormant activation
+    (it knocks it back to dormant), while a dormant DP simply does
+    not ACK the plain attempt. SWD clock stays fixed; no downshift.
+    Returns (pdid, dormant_used).
+    """
+    os.environ.setdefault("DAPLINK_HOST", host)
+    from elaphurelink_pyocd import make_probe
+    from pyocd.core.session import Session
+    last_exc = None
+    for dormant in (False, True):
+        for attempt in range(1, attempts + 1):
+            session = None
+            try:
+                probe = make_probe(host=host)
+                session = Session(probe, options={
+                    "target_override": "cortex_m",
+                    "frequency": frequency,
+                    "connect_mode": "attach",
+                    "dap_swj_use_dormant": dormant,
+                })
+                session.open()
+                pdid = session.target.read32(REG_PDID)
+                session.close()
+                return pdid, dormant
+            except Exception as exc:
+                last_exc = exc
+                print(f"PDID probe dormant={dormant} "
+                      f"attempt {attempt}/{attempts} failed: {exc}",
+                      flush=True)
+                if session is not None:
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
+                if isinstance(exc, TimeoutError) or \
+                        "proxy closed" in str(exc):
+                    raise ConnectionError(
+                        f"board {host} never answered the "
+                        f"elaphureLink handshake ({exc}); DAP "
+                        "service hung, owned by another session, "
+                        "or off the tailnet")
+                time.sleep(2)
+    raise ConnectionError(
+        f"cannot read REG_PDID from {host}: {last_exc}")
+
+
+def ensure_pack(profile, pack_arg, pack_dir):
+    """Local pack path: explicit --pack wins, else download the
+    profile's CMSIS pack (cached under --pack-dir)."""
+    if pack_arg:
+        return pack_arg
+    import urllib.request
+    dest = Path(pack_dir) / profile["pack_name"]
+    if dest.is_file() and dest.stat().st_size > 0:
+        print(f"CMSIS pack cached: {dest}", flush=True)
+        return str(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    print(f"downloading CMSIS pack {profile['pack_name']} "
+          f"from {profile['pack_url']}", flush=True)
+    urllib.request.urlretrieve(profile["pack_url"], dest)
+    print(f"CMSIS pack downloaded: {dest} "
+          f"({dest.stat().st_size} bytes)", flush=True)
+    return str(dest)
+
 CONTEXT_DIRS = {"llvm": ["LLVM"], "gcc": ["GNUC"],
                 "armclang": ["ARMCLANG"],
                 "all": ["LLVM", "GNUC", "ARMCLANG"]}
 # Images that are not standalone APROM programs. Skipped by default
 # (see skipped-special above); --include-special flashes them anyway.
+# Delimiters matter: a bare "ISP" would also match RTC_Time_Display.
 SPECIAL_RE = re.compile(
-    r"(LDROM|Secure|NonSecure|NuBL|XOM|DirectBoot|Bootloader|Loader)",
+    r"(^|[/_])(LDROM|ISP|XOM|Secure|NonSecure|NuBL\d*|DirectBoot|"
+    r"Bootloader|Loader)([/_.]|$)",
     re.IGNORECASE)
+
+
+def special_reason(rel, segments, profile):
+    """Why an image is not a standalone APROM program, or ''.
+
+    Path names alone miss cases (ISP images live under SampleCode/ISP
+    but link at LDROM 0x00100000), so segment addresses decide: a
+    standalone APROM image starts at 0x00000000 and stays inside
+    APROM. MultiBoot Boot1-3 (APROM offsets) and LDROM/ISP images
+    fail the start-address test.
+    """
+    if SPECIAL_RE.search(rel):
+        return "special image path (LDROM/ISP/Secure/XOM/...)"
+    if not segments:
+        return ""
+    base, size = profile["aprom_base"], profile["aprom_size"]
+    if segments[0][0] != base:
+        return (f"first segment at 0x{segments[0][0]:08x}, "
+                f"not APROM base 0x{base:08x}")
+    end = max(addr + len(data) for addr, data in segments)
+    if end > base + size:
+        return f"segments extend to 0x{end:08x}, past APROM"
+    return ""
 
 
 def discover(root: Path, context: str, project_filter: str):
@@ -124,10 +280,11 @@ def flash_one(bin_path, args):
            str(bin_path),
            "--target", args.target,
            "--pack", args.pack,
-           "--flm", "M5531_AP_2M.FLM",
+           "--flm", args.profile["flm"],
            "--frequency", str(args.frequency),
-           "--dormant",
            "--host", args.host]
+    if args.profile["dormant"]:
+        cmd.append("--dormant")
     # Stream output so we know when fast_flash reset+resumed the
     # target ("programmed, verified, target running"): UART bytes
     # before that belong to the previous image, which keeps running
@@ -160,6 +317,8 @@ def inspect_one(args):
     cmd = [sys.executable, str(Path(__file__).parent / "inspect_cpu.py"),
            "--host", args.host, "--target", args.target,
            "--pack", args.pack, "--frequency", str(args.frequency)]
+    if args.profile["dormant"]:
+        cmd.append("--dormant")
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True,
                               timeout=120)
@@ -197,7 +356,8 @@ def write_results(results, args, t_batch, total, complete,
         f" **INCOMPLETE** ({len(results)}/{total} images"
         + (f", aborted: {aborted_reason}" if aborted_reason else "")
         + ")")
-    lines = [f"## M5531 deploy results (context={args.context}, "
+    lines = [f"## {args.series} deploy results "
+             f"(PDID={args.pdid}, context={args.context}, "
              f"shard {args.shard_index}/{args.shard_count})", "",
              f"{len(results)} image(s) in {elapsed:.0f}s: "
              + ", ".join(f"{k}={v}" for k, v in sorted(counts.items()))
@@ -219,9 +379,20 @@ def write_results(results, args, t_batch, total, complete,
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--artifacts-dir", required=True,
+    ap.add_argument("--artifacts-dir",
                     help="root of the downloaded firmware-artifacts tree")
-    ap.add_argument("--pack", required=True, help="NuMicroM55_DFP .pack")
+    ap.add_argument("--series", default="auto",
+                    choices=["auto"] + list(SERIES_PROFILES),
+                    help="target series; auto (default) detects from "
+                         "REG_PDID at 0x40000000 after connecting")
+    ap.add_argument("--pack", default="",
+                    help="CMSIS .pack path (default: download the "
+                         "detected series pack dynamically)")
+    ap.add_argument("--pack-dir", default=".packs",
+                    help="cache directory for downloaded CMSIS packs")
+    ap.add_argument("--detect-only", action="store_true",
+                    help="connect, read PDID, print series profile, "
+                         "download its pack, and exit")
     ap.add_argument("--context", default="llvm",
                     choices=list(CONTEXT_DIRS))
     ap.add_argument("--project-filter", default="",
@@ -233,16 +404,19 @@ def main():
     ap.add_argument("--run-seconds", type=float, default=5.0,
                     help="UART capture window after flashing each image")
     ap.add_argument("--host", default=os.environ.get("DAPLINK_HOST",
-                                                     "100.100.67.5"))
+                                                     "100.67.155.22"),
+                    help="DAP board tailnet address")
     ap.add_argument("--uart-port", type=int, default=1234)
-    ap.add_argument("--target", default="m5531h2ljae")
+    ap.add_argument("--target", default="",
+                    help="pyOCD target override (default: series "
+                         "profile target)")
     ap.add_argument("--frequency", type=int, default=2000000)
     ap.add_argument("--flash-timeout", type=int, default=300)
     ap.add_argument("--results-json", default="deploy-results.json")
     ap.add_argument("--summary-md", default="deploy-summary.md")
     ap.add_argument("--include-special", action="store_true",
-                    help="also flash special images (LDROM/Secure/"
-                         "NonSecure/NuBL/XOM/Loader); default: skip "
+                    help="also flash special images (LDROM/ISP/Secure/"
+                         "XOM and non-APROM-base images); default: skip "
                          "them, they can lock up the target")
     ap.add_argument("--inspect-cpu", choices=["never", "no-uart", "all"],
                     default="no-uart",
@@ -256,6 +430,56 @@ def main():
                     help="print the selected images and exit (no board)")
     args = ap.parse_args()
 
+    # Series detection: PDID decides the profile (pack, target,
+    # APROM geometry, dormant). --series forces a profile for
+    # offline --list-only classification; flashing always verifies
+    # the board PDID matches, even when forced.
+    args.pdid = "not read"
+    if args.series == "auto" or not args.list_only:
+        try:
+            pdid, dormant_used = read_pdid(args.host, args.frequency)
+        except ConnectionError as exc:
+            print(f"error: {exc}", flush=True)
+            return 1
+        detected, profile = profile_for_pdid(pdid)
+        print(f"REG_PDID=0x{pdid:08x} at 0x{REG_PDID:08x} "
+              f"(dormant={'yes' if dormant_used else 'no'})",
+              flush=True)
+        if detected is None:
+            print(f"error: unknown PDID 0x{pdid:08x}; no series "
+                  "profile matches, refusing to guess-flash. "
+                  "Add a SERIES_PROFILES entry for this series.",
+                  flush=True)
+            return 1
+        print(f"detected series: {detected} ({profile['label']})",
+              flush=True)
+        if args.series != "auto" and args.series != detected:
+            print(f"error: --series {args.series} but board PDID "
+                  f"0x{pdid:08x} is {detected}; refusing to flash "
+                  "the wrong series", flush=True)
+            return 1
+        args.series = detected
+        args.profile = profile
+        args.pdid = f"0x{pdid:08x}"
+    else:
+        args.profile = SERIES_PROFILES[args.series]
+    if not args.target:
+        args.target = args.profile["target"]
+    if args.detect_only:
+        args.pack = ensure_pack(args.profile, args.pack,
+                                args.pack_dir)
+        print(f"series={args.series} target={args.target} "
+              f"flm={args.profile['flm']} pack={args.pack} "
+              f"aprom=0x{args.profile['aprom_base']:08x}+"
+              f"{args.profile['aprom_size'] // 1024}KB "
+              f"dormant={args.profile['dormant']}", flush=True)
+        return 0
+    if not args.artifacts_dir:
+        ap.error("--artifacts-dir is required unless --detect-only")
+    if not args.list_only:
+        args.pack = ensure_pack(args.profile, args.pack,
+                                args.pack_dir)
+
     root = Path(args.artifacts_dir).resolve()
     bins = discover(root, args.context, args.project_filter)
     total_found = len(bins)
@@ -263,8 +487,14 @@ def main():
             if i % args.shard_count == args.shard_index]
     if args.limit:
         bins = bins[:args.limit]
-    n_special = sum(1 for b in bins
-                    if SPECIAL_RE.search(str(b.relative_to(root))))
+    from fast_flash import load_image as _load
+    def _is_special(b):
+        try:
+            return bool(special_reason(str(b.relative_to(root)),
+                                       _load(str(b)), args.profile))
+        except Exception:
+            return True
+    n_special = sum(1 for b in bins if _is_special(b))
     print(f"found {total_found} image(s) for context={args.context}"
           f"{' filter=' + args.project_filter if args.project_filter else ''}"
           f"; shard {args.shard_index}/{args.shard_count}"
@@ -273,13 +503,24 @@ def main():
           f"{' included' if args.include_special else ' skipped'})",
           flush=True)
     if args.list_only:
+        from fast_flash import load_image
+        n_deploy = 0
         for b in bins:
             rel = str(b.relative_to(root))
-            tag = ""
-            if SPECIAL_RE.search(rel):
-                tag = " [special]" if args.include_special \
-                    else " [skipped-special]"
-            print(rel + tag)
+            try:
+                reason = special_reason(rel, load_image(str(b)),
+                                        args.profile)
+            except Exception as exc:
+                reason = f"hex parse failed: {exc}"
+            if reason:
+                tag = " [special: " if args.include_special \
+                    else " [skipped-special: "
+                print(rel + tag + reason + "]")
+            else:
+                n_deploy += 1
+                print(rel)
+        print(f"deployable={n_deploy} "
+              f"special={len(bins) - n_deploy} total={len(bins)}")
         return 0
     if not bins:
         print("no images selected", flush=True)
@@ -308,6 +549,7 @@ def main():
         rel = str(bin_path.relative_to(root))
         # Intel HEX text is ~2.8x the image; size/span come from
         # the parsed segments, not the file size.
+        segments = []
         try:
             from fast_flash import load_image
             segments = load_image(str(bin_path))
@@ -315,23 +557,24 @@ def main():
             span = (segments[-1][0] + len(segments[-1][1])
                     - segments[0][0])
         except Exception as exc:
-            size, span = 0, APROM_SIZE + 1
+            size, span = 0, args.profile["aprom_size"] + 1
             print(f"--- hex parse failed: {exc}", flush=True)
-        special = bool(SPECIAL_RE.search(rel))
+        reason = special_reason(rel, segments, args.profile)
+        special = bool(reason)
         print(f"\n=== [{idx}/{len(bins)}] {rel} ({size} bytes"
               f"{', special image' if special else ''}) ===", flush=True)
         rec = {"path": rel, "size": size, "special": special}
         if special and not args.include_special:
             rec.update(status="skipped-special",
-                       detail="special image (not a standalone APROM "
-                              "program); skipped by default, use "
+                       detail=f"{reason}; skipped by default, use "
                               "--include-special to flash")
             print(f"--- skipped-special: {rec['detail']}", flush=True)
             record(rec)
             continue
-        if size == 0 or span > APROM_SIZE:
+        if size == 0 or span > args.profile["aprom_size"]:
             rec.update(status="skipped",
-                       detail=f"image span {span} outside APROM 2 MB")
+                       detail=f"image span {span} outside APROM "
+                              f"{args.profile['aprom_size'] // 1024} KB")
             print(f"--- skipped: {rec['detail']}", flush=True)
             record(rec)
             continue

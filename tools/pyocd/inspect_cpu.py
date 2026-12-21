@@ -132,7 +132,7 @@ def inspect(args):
         "connect_mode": "attach",
         "pack.debug_sequences.disabled_sequences":
             ["DebugPortStart", "DebugPortStop"],
-        "dap_swj_use_dormant": True,
+        "dap_swj_use_dormant": args.dormant,
         "resume_on_disconnect": True,
     })
     session.open()
@@ -203,8 +203,11 @@ def inspect(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="100.100.67.5")
-    ap.add_argument("--target", default="m5531h2ljae")
+    ap.add_argument("--host", default="100.67.155.22")
+    ap.add_argument("--target", default="m252kg6ae")
+    ap.add_argument("--dormant", action="store_true",
+                    help="ADIv6 targets only (e.g. M5531); leave off "
+                         "for ADIv5 M251/M252 (Cortex-M23)")
     ap.add_argument("--pack", required=True)
     ap.add_argument("--frequency", type=int, default=2000000)
     ap.add_argument("--retries", type=int, default=3,
