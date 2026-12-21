@@ -467,7 +467,7 @@ def main():
     print("image segments: " + ", ".join(
         f"0x{addr:x}+{len(data)}" for addr, data in segments),
         flush=True)
-    # Retry the whole attempt on transport failures: connect +
+    # Retry the whole attempt on transport/algo failures: connect +
     # erase + program + verify is idempotent, and a single empty /
     # desynced DAP frame from the board (seen mid-flash in CI:
     # zero-length passthrough response) must not kill the image.
@@ -480,19 +480,30 @@ def main():
     for attempt in range(1, args.flash_retries + 1):
         args.flm = requested_flm  # auto-select may have changed it
         try:
-            flash_attempt(args, segments, image_size)
+            flash_attempt(args, segments, image_size, attempt)
             return
         except (ConnectionError, TimeoutError) as exc:
             if attempt >= args.flash_retries:
                 raise
             print(f"flash attempt {attempt}/{args.flash_retries} "
-                  f"failed with transport error: {exc}; "
+                  f"failed with transport/algo error: {exc}; "
                   f"retrying whole flash at {args.frequency} Hz",
+                  flush=True)
+            # Recovery before reconnecting: DP power-down + pin
+            # reset (segger_wake). Covers the algo-halt timeout
+            # class too -- the previous running image may have
+            # changed clock source, entered power-down, or
+            # remuxed SWD pins, leaving the core unable to run
+            # the FLM algo; a pin reset restores boot state.
+            # Best-effort: never raises.
+            woke = segger_wake(args.host, args.dormant)
+            print(f"segger_wake before retry: DP "
+                  f"{'responding' if woke else 'still silent'}",
                   flush=True)
             time.sleep(3)
 
 
-def flash_attempt(args, segments, image_size):
+def flash_attempt(args, segments, image_size, attempt=1):
 
     t0 = time.monotonic()
     marks = [("start", t0, 0)]
@@ -616,6 +627,19 @@ def flash_attempt(args, segments, image_size):
     mark("session_open")
     try:
         target = session.target
+        if attempt > 1:
+            # Retry after a transport/algo failure: reset+halt so
+            # clock/power/pin state left by the previous running
+            # image (or a half-run algo) cannot poison this
+            # attempt. First attempts keep the plain halt connect
+            # that is proven on both series.
+            try:
+                target.reset_and_halt()
+                print("reset_and_halt before retry attempt",
+                      flush=True)
+            except Exception as exc:
+                print(f"warning: reset_and_halt failed ({exc}); "
+                      "continuing with halt connect", flush=True)
         from pyocd.core.memory_map import MemoryType
         ram = target.memory_map.get_default_region_of_type(MemoryType.RAM) \
             if hasattr(target.memory_map, "get_default_region_of_type") \
