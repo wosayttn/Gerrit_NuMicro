@@ -102,13 +102,13 @@
     "file": "code-analysis-summary-MS70_M3360.html",
     "stage1": {
       "status": "Fail",
-      "misra": null,
-      "cppcheck": null
+      "misra": 140,
+      "cppcheck": 49
     },
     "stage2": {
-      "status": "Skipped",
-      "misra": null,
-      "cppcheck": null
+      "status": "Fail",
+      "misra": 62,
+      "cppcheck": 36
     }
   },
   {
