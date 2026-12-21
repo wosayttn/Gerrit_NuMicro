@@ -183,7 +183,19 @@ class ElaphureLinkInterface(Interface):
         if header[0] != EL_VENDOR_PREFIX:
             raise ConnectionError(f"bad response header {header.hex()}")
         length = (header[2] << 8) | header[3]
-        return self._recv_exact(length) if length else b""
+        if length == 0:
+            # The board firmware forwards DAP_ExecuteCommand's return
+            # value as the payload length; a command that produced no
+            # response (or a framing desync) therefore arrives as a
+            # zero-length frame. Never hand b"" to pyOCD: its
+            # _decode_transfer_data indexes data[0] unchecked and dies
+            # with IndexError mid-flash. Raise a transport error so
+            # the caller can reconnect and retry the whole attempt.
+            raise ConnectionError(
+                "zero-length DAP response frame from board "
+                f"(header {header.hex()}); transport desync or "
+                "empty firmware response")
+        return self._recv_exact(length)
 
     def set_led_phase(self, phase, percent=None):
         """Announce flashing phase to the board's RGB status LED.
