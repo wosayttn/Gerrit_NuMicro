@@ -455,12 +455,44 @@ def main():
                     help="session.open() attempts at the fixed SWD "
                          "clock (default 5)")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--flash-retries", type=int, default=3,
+                    help="whole-attempt retries on transport-level "
+                         "failures (zero-length DAP frame, connection "
+                         "reset, timeout); deterministic failures "
+                         "(verify mismatch, bad image) are not "
+                         "retried. SWD clock never drops (default 3)")
     args = ap.parse_args()
     segments = load_image(args.file)
     image_size = sum(len(data) for _, data in segments)
     print("image segments: " + ", ".join(
         f"0x{addr:x}+{len(data)}" for addr, data in segments),
         flush=True)
+    # Retry the whole attempt on transport failures: connect +
+    # erase + program + verify is idempotent, and a single empty /
+    # desynced DAP frame from the board (seen mid-flash in CI:
+    # zero-length passthrough response) must not kill the image.
+    # Each attempt builds a fresh probe/session; flash_attempt
+    # closes its session in a finally block so the board's single
+    # session is never leaked. Deterministic failures
+    # (AssertionError verify/rc, SystemExit connect exhaustion,
+    # bad hex) propagate immediately.
+    requested_flm = args.flm
+    for attempt in range(1, args.flash_retries + 1):
+        args.flm = requested_flm  # auto-select may have changed it
+        try:
+            flash_attempt(args, segments, image_size)
+            return
+        except (ConnectionError, TimeoutError) as exc:
+            if attempt >= args.flash_retries:
+                raise
+            print(f"flash attempt {attempt}/{args.flash_retries} "
+                  f"failed with transport error: {exc}; "
+                  f"retrying whole flash at {args.frequency} Hz",
+                  flush=True)
+            time.sleep(3)
+
+
+def flash_attempt(args, segments, image_size):
 
     t0 = time.monotonic()
     marks = [("start", t0, 0)]
