@@ -139,7 +139,7 @@ def _dap_transfer(iface, req, value=None):
     return ack, data
 
 
-def raw_dp_probe(host, frequency=2000000):
+def raw_dp_probe(host, frequency=2000000, adi_version=0):
     """ADIv5/ADIv6 DP detection + init, then read REG_PDID raw.
 
     Flow (dormant activation only when the DP proves dormant):
@@ -173,13 +173,36 @@ def raw_dp_probe(host, frequency=2000000):
                                  (16, 0xE79E),
                                  (51, 0xFFFFFFFFFFFFFF), (8, 0)]:
                 iface.raw_command(_swj_packet(length, bits))
-            ack, dpidr = _dap_transfer(iface, 0x02)  # DPIDR read
-            dormant = False
-            if ack != ACK_OK:
+            if adi_version == 6:
+                # Caller selected ADIv6: dormant activation
+                # unconditionally, no 0xE79E probe first.
+                for length, bits in [
+                        (51, 0xFFFFFFFFFFFFFF),
+                        (39, 0x33BBBBBA),
+                        (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
+                        (12, 0x01A0),
+                        (51, 0xFFFFFFFFFFFFFF), (2, 0)]:
+                    iface.raw_command(_swj_packet(length, bits))
+                ack, dpidr = _dap_transfer(iface, 0x02)
+                if ack != ACK_OK:
+                    raise ConnectionError(
+                        f"DPIDR read after dormant activation "
+                        f"ACK={ack}")
+                dormant = True
+                print(f"DPIDR=0x{dpidr:08x} dormant=True "
+                      "(--adi-version 6)", flush=True)
+            else:
+                ack, dpidr = _dap_transfer(iface, 0x02)
+                dormant = False
+            if adi_version == 5 and ack != ACK_OK:
+                raise ConnectionError(
+                    f"DPIDR read ACK={ack} (--adi-version 5, "
+                    "no dormant activation sent)")
+            if adi_version == 0 and ack != ACK_OK:
                 # No ACK (or WAIT/FAULT with no data): try dormant
                 # activation once. WAIT/FAULT with ACK bits present
                 # means a live DP; only No ACK (ack==0) is dormant.
-                if ack not in (0, None):
+                if ack != 0:
                     raise ConnectionError(
                         f"DPIDR read ACK={ack:#b}, not dormant")
                 dormant = True
@@ -246,7 +269,8 @@ def raw_dp_probe(host, frequency=2000000):
             pass
 
 
-def read_pdid(host, frequency=2000000, attempts=2):
+def read_pdid(host, frequency=2000000, attempts=2,
+              adi_version=0):
     """Read REG_PDID through a generic Cortex-M session (no pack).
 
     Tries a plain ADIv5-style connect first, then ADIv6 dormant
@@ -257,7 +281,7 @@ def read_pdid(host, frequency=2000000, attempts=2):
     """
     os.environ.setdefault("DAPLINK_HOST", host)
     try:
-        return raw_dp_probe(host, frequency)
+        return raw_dp_probe(host, frequency, adi_version)
     except Exception as exc:
         print(f"raw DP probe failed ({exc}); falling back to "
               "pyOCD session probe", flush=True)
@@ -572,6 +596,13 @@ def main():
     ap.add_argument("--target", default="",
                     help="pyOCD target override (default: series "
                          "profile target)")
+    ap.add_argument("--adi-version", type=int, default=0,
+                    choices=[0, 5, 6],
+                    help="target DP version: 5 = ADIv5 (never "
+                         "send dormant activation), 6 = ADIv6 "
+                         "(dormant activation first), 0 = auto "
+                         "detect (dormant only on No ACK); "
+                         "default 0")
     ap.add_argument("--frequency", type=int, default=2000000)
     ap.add_argument("--connect-mode", default="halt",
                     choices=["halt", "pre-reset", "under-reset",
@@ -609,7 +640,9 @@ def main():
     args.pdid = "not read"
     if args.series == "auto" or not args.list_only:
         try:
-            pdid, dormant_used = read_pdid(args.host, args.frequency)
+            pdid, dormant_used = read_pdid(args.host,
+                                          args.frequency,
+                                          adi_version=args.adi_version)
         except ConnectionError as exc:
             print(f"error: {exc}", flush=True)
             return 1
