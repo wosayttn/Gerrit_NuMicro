@@ -115,6 +115,137 @@ def profile_for_pdid(pdid):
     return None, None
 
 
+def _swj_packet(length, bits):
+    packet = bytearray([0x12, 0 if length == 256 else length])
+    for _ in range((length + 7) // 8):
+        packet.append(bits & 0xFF)
+        bits >>= 8
+    return bytes(packet)
+
+
+def _dap_transfer(iface, req, value=None):
+    """One CMSIS-DAP DAP_Transfer; returns (ack, data_or_None)."""
+    import struct as _struct
+    cmd = bytes([0x05, 0x00, 0x01, req])
+    if value is not None:
+        cmd += _struct.pack("<I", value)
+    resp = iface.raw_command(cmd)
+    if len(resp) < 3 or resp[0] != 0x05:
+        return None, None
+    ack = resp[2] & 0x07
+    data = None
+    if value is None and len(resp) >= 7:
+        data = _struct.unpack_from("<I", resp, 3)[0]
+    return ack, data
+
+
+def raw_dp_probe(host, frequency=2000000):
+    """ADIv5/ADIv6 DP detection + init, then read REG_PDID raw.
+
+    Flow (dormant activation only when the DP proves dormant):
+      1. hold nRESET (a previous power-down image must not run)
+      2. line reset + JTAG-to-SWD 0xE79E + line reset + idle
+      3. read DPIDR: ACK OK/WAIT/FAULT = ADIv5 or awake ADIv6,
+         send nothing more; No ACK = dormant state
+      4. only on No ACK: dormant activation (JTAG-to-dormant,
+         Selection Alert, 0x1A, line reset, idle), read DPIDR
+      5. power DP: CTRL/STAT CSYSPWRUPREQ|CDBGPWRUPREQ, poll
+         CSYSPWRUPACK|CDBGPWRUPACK until both set (DP ready)
+      6. clear sticky errors (ABORT), SELECT AP0, MEM-AP
+         CSW/TAR/DRW read REG_PDID
+      7. release nRESET
+    Returns (pdid, dormant_used). Raises ConnectionError.
+    """
+    import struct as _struct
+    from elaphurelink_pyocd import ElaphureLinkInterface
+    ACK_OK = 0b001
+    iface = ElaphureLinkInterface(host)
+    try:
+        iface.open()
+        iface.raw_command(bytes([0x02, 0x01]))  # DAP_Connect SWD
+        iface.raw_command(bytes([0x11])
+                          + _struct.pack("<I", frequency))
+        # DAP_SWJ_Pins: assert nRESET (bit7), hold during probe.
+        iface.raw_command(bytes([0x10, 0x00, 0x80])
+                          + _struct.pack("<I", 10000))
+        try:
+            for length, bits in [(51, 0xFFFFFFFFFFFFFF),
+                                 (16, 0xE79E),
+                                 (51, 0xFFFFFFFFFFFFFF), (8, 0)]:
+                iface.raw_command(_swj_packet(length, bits))
+            ack, dpidr = _dap_transfer(iface, 0x02)  # DPIDR read
+            dormant = False
+            if ack != ACK_OK:
+                # No ACK (or WAIT/FAULT with no data): try dormant
+                # activation once. WAIT/FAULT with ACK bits present
+                # means a live DP; only No ACK (ack==0) is dormant.
+                if ack not in (0, None):
+                    raise ConnectionError(
+                        f"DPIDR read ACK={ack:#b}, not dormant")
+                dormant = True
+                for length, bits in [
+                        (51, 0xFFFFFFFFFFFFFF),
+                        (39, 0x33BBBBBA),
+                        (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
+                        (12, 0x01A0),
+                        (51, 0xFFFFFFFFFFFFFF), (2, 0)]:
+                    iface.raw_command(_swj_packet(length, bits))
+                ack, dpidr = _dap_transfer(iface, 0x02)
+                if ack != ACK_OK:
+                    raise ConnectionError(
+                        f"DPIDR read after dormant activation "
+                        f"ACK={ack}")
+            print(f"DPIDR=0x{dpidr:08x} dormant={dormant}",
+                  flush=True)
+            # ABORT: clear sticky errors.
+            _dap_transfer(iface, 0x00, 0x1E)
+            # CTRL/STAT power-up request, poll ACKs (DP ready).
+            ack, _ = _dap_transfer(iface, 0x04, 0x50000000)
+            if ack != ACK_OK:
+                raise ConnectionError(
+                    f"CTRL/STAT write ACK={ack}")
+            ready = False
+            for _ in range(50):
+                ack, ctrl = _dap_transfer(iface, 0x06)
+                if ack == ACK_OK and ctrl is not None and \
+                        (ctrl & 0xA0000000) == 0xA0000000:
+                    ready = True
+                    break
+                time.sleep(0.01)
+            if not ready:
+                raise ConnectionError(
+                    "DP power-up ACKs never set (DP not ready)")
+            # SELECT AP0 bank0, MEM-AP CSW 32-bit, TAR, DRW.
+            _dap_transfer(iface, 0x08, 0x00000000)
+            ack, _ = _dap_transfer(iface, 0x01, 0x23000052)
+            if ack != ACK_OK:
+                raise ConnectionError(f"AP CSW write ACK={ack}")
+            _dap_transfer(iface, 0x05, REG_PDID)       # TAR
+            ack, pdid = _dap_transfer(iface, 0x0F)     # DRW read
+            if ack != ACK_OK or pdid is None:
+                raise ConnectionError(f"AP DRW read ACK={ack}")
+            # Posted read: second DRW read returns the value on
+            # some APs; if first looks like garbage, read again.
+            ack2, pdid2 = _dap_transfer(iface, 0x0F)
+            if ack2 == ACK_OK and pdid2 is not None and \
+                    profile_for_pdid(pdid)[0] is None and \
+                    profile_for_pdid(pdid2)[0] is not None:
+                pdid = pdid2
+            return pdid, dormant
+        finally:
+            # Release nRESET.
+            try:
+                iface.raw_command(bytes([0x10, 0x80, 0x80])
+                                  + _struct.pack("<I", 0))
+            except Exception:
+                pass
+    finally:
+        try:
+            iface.close()
+        except Exception:
+            pass
+
+
 def read_pdid(host, frequency=2000000, attempts=2):
     """Read REG_PDID through a generic Cortex-M session (no pack).
 
@@ -125,6 +256,11 @@ def read_pdid(host, frequency=2000000, attempts=2):
     Returns (pdid, dormant_used).
     """
     os.environ.setdefault("DAPLINK_HOST", host)
+    try:
+        return raw_dp_probe(host, frequency)
+    except Exception as exc:
+        print(f"raw DP probe failed ({exc}); falling back to "
+              "pyOCD session probe", flush=True)
     from elaphurelink_pyocd import make_probe
     from pyocd.core.session import Session
     last_exc = None
