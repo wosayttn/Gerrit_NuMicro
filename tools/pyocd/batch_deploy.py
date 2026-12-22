@@ -282,6 +282,7 @@ def flash_one(bin_path, args):
            "--pack", args.pack,
            "--flm", args.profile["flm"],
            "--frequency", str(args.frequency),
+           "--connect-mode", args.connect_mode,
            "--host", args.host]
     if args.profile["dormant"]:
         cmd.append("--dormant")
@@ -411,6 +412,14 @@ def main():
                     help="pyOCD target override (default: series "
                          "profile target)")
     ap.add_argument("--frequency", type=int, default=2000000)
+    ap.add_argument("--connect-mode", default="under-reset",
+                    choices=["halt", "pre-reset", "under-reset",
+                             "attach"],
+                    help="fast_flash connect mode; default "
+                         "under-reset holds nRESET during connect "
+                         "so a power-down image from the previous "
+                         "flash cannot sleep the SWD port before "
+                         "the next connect")
     ap.add_argument("--flash-timeout", type=int, default=300)
     ap.add_argument("--results-json", default="deploy-results.json")
     ap.add_argument("--summary-md", default="deploy-summary.md")
