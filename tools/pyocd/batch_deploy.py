@@ -128,7 +128,13 @@ def read_pdid(host, frequency=2000000, attempts=2):
     from elaphurelink_pyocd import make_probe
     from pyocd.core.session import Session
     last_exc = None
-    for dormant in (False, True):
+    # attach first; under-reset last: a previous power-down image
+    # sleeps the SWD port, only holding nRESET keeps it from
+    # running before the probe connects.
+    for dormant, connect_mode in ((False, "attach"),
+                                  (True, "attach"),
+                                  (False, "under-reset"),
+                                  (True, "under-reset")):
         for attempt in range(1, attempts + 1):
             session = None
             try:
@@ -136,7 +142,7 @@ def read_pdid(host, frequency=2000000, attempts=2):
                 session = Session(probe, options={
                     "target_override": "cortex_m",
                     "frequency": frequency,
-                    "connect_mode": "attach",
+                    "connect_mode": connect_mode,
                     "dap_swj_use_dormant": dormant,
                 })
                 session.open()
@@ -146,6 +152,7 @@ def read_pdid(host, frequency=2000000, attempts=2):
             except Exception as exc:
                 last_exc = exc
                 print(f"PDID probe dormant={dormant} "
+                      f"connect={connect_mode} "
                       f"attempt {attempt}/{attempts} failed: {exc}",
                       flush=True)
                 if session is not None:
