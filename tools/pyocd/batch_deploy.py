@@ -139,6 +139,16 @@ def _dap_transfer(iface, req, value=None):
     return ack, data
 
 
+
+def _probe_log(msg, color="36"):
+    """Colored probe-flow log (cyan step, green ok, yellow warn,
+    red fail). NO_COLOR env or non-tty disables colors."""
+    if os.environ.get("NO_COLOR") or not sys.stdout.isatty():
+        print(f"[probe] {msg}", flush=True)
+    else:
+        print(f"\033[{color}m[probe] {msg}\033[0m", flush=True)
+
+
 def raw_dp_probe(host, frequency=2000000, adi_version=0):
     """ADIv5/ADIv6 DP detection + init, then read REG_PDID raw.
 
@@ -161,20 +171,22 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
     ACK_OK = 0b001
     iface = ElaphureLinkInterface(host)
     try:
+        _probe_log(f"connect {host} adi_version={adi_version}")
         iface.open()
         iface.raw_command(bytes([0x02, 0x01]))  # DAP_Connect SWD
         iface.raw_command(bytes([0x11])
                           + _struct.pack("<I", frequency))
-        # DAP_SWJ_Pins: assert nRESET (bit7), hold during probe.
+        _probe_log("assert nRESET (hold during probe)")
         iface.raw_command(bytes([0x10, 0x00, 0x80])
                           + _struct.pack("<I", 10000))
         try:
+            _probe_log("line reset + JTAG-to-SWD 0xE79E")
             for length, bits in [(51, 0xFFFFFFFFFFFFFF),
                                  (16, 0xE79E),
                                  (51, 0xFFFFFFFFFFFFFF), (8, 0)]:
                 iface.raw_command(_swj_packet(length, bits))
             if adi_version == 6:
-                # Caller selected ADIv6: dormant activation
+                _probe_log("ADIv6: dormant activation", "33")
                 # unconditionally, no 0xE79E probe first.
                 for length, bits in [
                         (51, 0xFFFFFFFFFFFFFF),
@@ -194,6 +206,9 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
             else:
                 ack, dpidr = _dap_transfer(iface, 0x02)
                 dormant = False
+                _probe_log(f"DPIDR read ack={ack} "
+                           f"dpidr={dpidr and hex(dpidr)}",
+                           "32" if ack == ACK_OK else "33")
             if adi_version == 5 and ack != ACK_OK:
                 raise ConnectionError(
                     f"DPIDR read ACK={ack} (--adi-version 5, "
@@ -206,6 +221,8 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
                     raise ConnectionError(
                         f"DPIDR read ACK={ack:#b}, not dormant")
                 dormant = True
+                _probe_log("No ACK: dormant state, "
+                           "dormant activation", "33")
                 for length, bits in [
                         (51, 0xFFFFFFFFFFFFFF),
                         (39, 0x33BBBBBA),
@@ -218,11 +235,12 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
                     raise ConnectionError(
                         f"DPIDR read after dormant activation "
                         f"ACK={ack}")
-            print(f"DPIDR=0x{dpidr:08x} dormant={dormant}",
-                  flush=True)
-            # ABORT: clear sticky errors.
+            _probe_log(f"DPIDR=0x{dpidr:08x} "
+                       f"dormant={dormant}", "32")
+            _probe_log("ABORT clear sticky errors")
             _dap_transfer(iface, 0x00, 0x1E)
-            # CTRL/STAT power-up request, poll ACKs (DP ready).
+            _probe_log("CTRL/STAT power-up request, "
+                       "poll DP ready")
             ack, _ = _dap_transfer(iface, 0x04, 0x50000000)
             if ack != ACK_OK:
                 raise ConnectionError(
@@ -238,7 +256,8 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
             if not ready:
                 raise ConnectionError(
                     "DP power-up ACKs never set (DP not ready)")
-            # SELECT AP0 bank0, MEM-AP CSW 32-bit, TAR, DRW.
+            _probe_log("DP ready", "32")
+            _probe_log("SELECT AP0, MEM-AP read PDID")
             _dap_transfer(iface, 0x08, 0x00000000)
             ack, _ = _dap_transfer(iface, 0x01, 0x23000052)
             if ack != ACK_OK:
@@ -254,9 +273,10 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
                     profile_for_pdid(pdid)[0] is None and \
                     profile_for_pdid(pdid2)[0] is not None:
                 pdid = pdid2
+            _probe_log(f"PDID=0x{pdid:08x}", "32")
             return pdid, dormant
         finally:
-            # Release nRESET.
+            _probe_log("release nRESET")
             try:
                 iface.raw_command(bytes([0x10, 0x80, 0x80])
                                   + _struct.pack("<I", 0))
