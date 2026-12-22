@@ -193,6 +193,20 @@ SPECIAL_RE = re.compile(
     r"(^|[/_])(LDROM|ISP|XOM|Secure|NonSecure|NuBL\d*|DirectBoot|"
     r"Bootloader|Loader)([/_.]|$)",
     re.IGNORECASE)
+# Images that unconditionally enter power-down (CLK_PowerDown with no
+# getchar gate and no self-wake timer) and wait for an external wake
+# source. Once flashed and reset, SWD goes away and every following
+# image fails connect with "Target not detected" (M251 PC batch
+# 2026-12-22: SYS_DPDMode_Wakeup at [50/248] killed [51]-[55]).
+# Name-only matching is not enough: I2C_Wakeup_Slave and
+# SYS_BODWakeup have no "PowerDown" in the name, while
+# RTC_Alarm_Wakeup / TIMER_TimeoutWakeup self-wake and
+# ACMP_Wakeup / UART_Wakeup / USCI_*_Wakeup wait on getchar first,
+# so those stay deployable. --include-special flashes these anyway.
+POWERDOWN_RE = re.compile(
+    r"(SYS_DPDMode_Wakeup|SYS_PowerDownMode|"
+    r"SYS_PowerDown_MinCurrent|TK_PowerDownMode|GPIO_PowerDown|"
+    r"I2C_Wakeup_Slave|SYS_BODWakeup)([/_.]|$)")
 
 
 def special_reason(rel, segments, profile):
@@ -206,6 +220,10 @@ def special_reason(rel, segments, profile):
     """
     if SPECIAL_RE.search(rel):
         return "special image path (LDROM/ISP/Secure/XOM/...)"
+    if POWERDOWN_RE.search(rel):
+        return ("power-down image: enters CLK_PowerDown and waits "
+                "for an external wake source, SWD unavailable "
+                "after reset")
     if not segments:
         return ""
     base, size = profile["aprom_base"], profile["aprom_size"]
