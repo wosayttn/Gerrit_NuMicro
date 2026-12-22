@@ -129,10 +129,14 @@ def _dap_transfer(iface, req, value=None):
     cmd = bytes([0x05, 0x00, 0x01, req])
     if value is not None:
         cmd += _struct.pack("<I", value)
-    resp = iface.raw_command(cmd)
-    if len(resp) < 3 or resp[0] != 0x05:
-        return None, None
-    ack = resp[2] & 0x07
+    for _ in range(100):
+        resp = iface.raw_command(cmd)
+        if len(resp) < 3 or resp[0] != 0x05:
+            return None, None
+        ack = resp[2] & 0x07
+        if ack != 0b010:  # WAIT: retry same transfer
+            break
+        time.sleep(0.005)
     data = None
     if value is None and len(resp) >= 7:
         data = _struct.unpack_from("<I", resp, 3)[0]
