@@ -34,38 +34,17 @@ import json
 import sys
 import time
 
-from elaphurelink_pyocd import make_probe
+from elaphurelink_pyocd import (
+    install_clean_debug_sequences,
+    install_probe_before_dormant_swj,
+    make_probe,
+)
 from pyocd.core.session import Session
-from pyocd.coresight.coresight_target import CoreSightTarget
 
 
 def _install_no_reset_powerup():
-    """Make pyOCD power up the DP itself, without the pack sequence.
-
-    The pack DebugPortStart bundles two things: an nRESET pulse
-    (which would destroy the fault state) and DP power-up
-    (CSYSPWRUPREQ/CDBGPWRUPREQ). Disabling it via
-    disabled_sequences also disables power-up, because pyOCD's
-    call_pre_discovery_debug_sequence() returns True whenever the
-    sequence merely exists -- even when run_sequence() skipped it
-    as disabled -- so DebugPort.power_up_debug() believes the hook
-    handled power-up and never asserts the power requests. AP
-    accesses then return WAIT ACK.
-
-    Returning False for DebugPortStart makes power_up_debug() fall
-    through to its manual CTRL/STAT power request: no nRESET, DP
-    powered, sticky errors already cleared by the connect
-    sequence. DebugPortStop stays disabled (hook returns True,
-    power-down skipped), leaving the DP powered after inspection.
-    """
-    orig = CoreSightTarget.call_pre_discovery_debug_sequence
-
-    def patched(self, sequence):
-        if sequence == "DebugPortStart":
-            return False
-        return orig(self, sequence)
-
-    CoreSightTarget.call_pre_discovery_debug_sequence = patched
+    install_clean_debug_sequences()
+    install_probe_before_dormant_swj()
 
 SCS = {
     "DHCSR": 0xE000EDF0,
