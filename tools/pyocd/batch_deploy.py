@@ -14,7 +14,9 @@ PDID printed; nothing is flashed on a guess.
 For each .hex produced by the VSCode build workflow (the
 ``firmware-artifacts`` artifact, which preserves the SampleCode tree):
 
-  1. print ``=== <path> ===``
+  1. print ``📄[<idx>/<total>] <path> (<size> bytes)``; on GitHub
+     Actions each image's log is wrapped in a collapsible
+     ``::group::``/``::endgroup::`` section with that line as title
   2. flash it with fast_flash.py (Intel HEX segment addresses)
      through the Wi-Fi DAPLink board
   3. capture the target UART (TCP2UART, port 1234) for up to
@@ -840,16 +842,26 @@ def main():
         write_results(results, args, t_batch, len(bins),
                       complete=False)
 
+    in_gha = os.environ.get("GITHUB_ACTIONS") == "true"
+    group_open = False
+
+    def close_group():
+        nonlocal group_open
+        if group_open:
+            print("::endgroup::", flush=True)
+            group_open = False
+
     try:
       for idx, bin_path in enumerate(bins, 1):
         rel = str(bin_path.relative_to(root))
         if rel in done_paths:
-            print(f"=== [{idx}/{len(bins)}] {rel} [resumed: already done] ===",
+            print(f"📄[{idx}/{len(bins)}] {rel} [resumed: already done]",
                   flush=True)
             continue
         # Intel HEX text is ~2.8x the image; size/span come from
         # the parsed segments, not the file size.
         segments = []
+        parse_error = None
         try:
             from fast_flash import load_image
             segments = load_image(str(bin_path))
@@ -858,11 +870,18 @@ def main():
                     - segments[0][0])
         except Exception as exc:
             size, span = 0, args.profile["aprom_size"] + 1
-            print(f"--- hex parse failed: {exc}", flush=True)
+            parse_error = exc
         reason = special_reason(rel, segments, args.profile)
         special = bool(reason)
-        print(f"\n=== [{idx}/{len(bins)}] {rel} ({size} bytes"
-              f"{', special image' if special else ''}) ===", flush=True)
+        title = (f"📄[{idx}/{len(bins)}] {rel} ({size} bytes"
+                 f"{', special image' if special else ''})")
+        if in_gha:
+            print(f"::group::{title}", flush=True)
+            group_open = True
+        else:
+            print(f"\n{title}", flush=True)
+        if parse_error is not None:
+            print(f"--- hex parse failed: {parse_error}", flush=True)
         rec = {"path": rel, "size": size, "special": special}
         if special and not args.include_special:
             rec.update(status="skipped-special",
@@ -870,6 +889,7 @@ def main():
                               "--include-special to flash")
             print(f"--- skipped-special: {rec['detail']}", flush=True)
             record(rec)
+            close_group()
             continue
         if size == 0 or span > args.profile["aprom_size"]:
             rec.update(status="skipped",
@@ -881,6 +901,7 @@ def main():
             else:
                 print(msg, flush=True)
             record(rec)
+            close_group()
             continue
 
         t_flash = time.monotonic()
@@ -908,7 +929,9 @@ def main():
                     "images not attempted")
                 print(f"--- aborting batch: {aborted_reason}",
                       flush=True)
+                close_group()
                 break
+            close_group()
             continue
         consecutive_flash_fail = 0
         # Keep UART from just before the target was resumed (boot
@@ -951,7 +974,9 @@ def main():
             else:
                 print(f"--- CPU: {cpu_detail}", flush=True)
         record(rec)
+        close_group()
     finally:
+        close_group()
         if flash_session is not None:
             flash_session.close()
         uart.close()
