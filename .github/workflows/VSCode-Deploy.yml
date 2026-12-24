@@ -6,9 +6,14 @@ name: VSCode Deploy
 # :1234), runs each image for up to run_seconds (default 5) and
 # prints path + UART output. The series is NOT selected here:
 # tools/pyocd/batch_deploy.py connects to the DAP board, reads
-# REG_PDID at 0x40000000, identifies the series from its profile
-# table, downloads the matching CMSIS pack dynamically, and only
-# then flashes. Unknown PDID aborts; nothing is guess-flashed.
+# REG_PDID at 0x40000000 (with ADIv5/ADIv6 Probe-before-Dormant
+# and ESP32 atomic EL_VENDOR_RESET_HALT when supported), identifies
+# the series from its profile table, downloads the matching CMSIS
+# pack dynamically, and flashes over one persistent FlashSession
+# with SYSRESETREQ + VC_CORERESET clean halt before every image.
+# Risky images (PowerDown/Wakeup/MPU/WDT/Clock/TrustZone/Hard_Fault)
+# are automatically deferred to the end of the shard (--defer-risky)
+# so normal projects always complete first.
 # This file is identical on master (workflow_dispatch entry) and
 # on each MS70_M*_LLVM branch (tools come from the target branch);
 # keep the copies in sync.
@@ -167,6 +172,8 @@ jobs:
             --limit "${{ inputs.limit }}" \
             --run-seconds "${{ inputs.run_seconds }}" \
             --host "${{ inputs.board_host }}" \
+            --adi-version 0 \
+            --defer-risky \
             ${{ inputs.include_special && '--include-special' || '' }}
 
       - name: Publish summary
