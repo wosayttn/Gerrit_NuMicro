@@ -884,7 +884,9 @@ def main():
             continue
 
         t_flash = time.monotonic()
-        img_timeout = max(args.flash_timeout, 120 + size // 512)
+        # Allow headroom for large images over high-latency Tailscale DERP
+        # (~235 ms RTT on small-SRAM targets like M251 207 KB SPII2S).
+        img_timeout = max(args.flash_timeout, 300 + (size * 6) // 1024)
         if flash_session is not None:
             ok, tail, resumed_at = flash_session.flash_image(
                 segments, size, timeout=img_timeout)

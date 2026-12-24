@@ -595,7 +595,7 @@ class ElaphureLinkInterface(Interface):
         ])
         try:
             self._sock.sendall(payload)
-            self._sock.settimeout(3.0)
+            self._sock.settimeout(5.0)
             try:
                 hdr = self._recv_exact(4)
                 if hdr[0] != EL_VENDOR_PREFIX:
@@ -645,7 +645,7 @@ class ElaphureLinkInterface(Interface):
                                  phase & 0xFF,
                                  max(0, min(100, int(percent)))])
             self._sock.sendall(payload)
-            self._sock.settimeout(2.0)
+            self._sock.settimeout(3.0)
             try:
                 resp = self._recv_exact(4)
             finally:
