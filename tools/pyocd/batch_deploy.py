@@ -18,12 +18,12 @@ For each .hex produced by the VSCode build workflow (the
   2. flash it with fast_flash.py (Intel HEX segment addresses)
      through the Wi-Fi DAPLink board
   3. capture the target UART (TCP2UART, port 1234) for up to
-     --run-seconds (default 5) after flashing; the target is reset
+     --run-seconds (default 2) after flashing; the target is reset
      and resumed by fast_flash, so this is its boot/run output
   4. print the UART output, classify the result, move to the next
 
 One failure never stops the batch, but --max-consecutive-flash-fail
-(default 5) aborts it: that many flash failures in a row almost
+(default 2) aborts it: that many flash failures in a row almost
 certainly means the target locked up. Results are written as JSON
 and a Markdown summary after every image, so a job timeout or abort
 still leaves a partial summary. Classification per image:
@@ -45,7 +45,7 @@ Usage (CI and local VM alike; set DAPLINK_TUNNEL_PROXY=1 on the VM):
   batch_deploy.py --artifacts-dir artifacts \
       [--series auto|m251|m5531] [--pack PATH] \
       [--context llvm|gcc|armclang|all] [--project-filter TEXT] \
-      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 5] \
+      [--shard-index 0 --shard-count 4] [--limit N] [--run-seconds 2] \
       [--host BOARD_HOST]
   batch_deploy.py --detect-only --host BOARD_HOST
 """
@@ -59,6 +59,16 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+from elaphurelink_pyocd import (
+    _dap_mem_read32,
+    _dap_power_up_dp,
+    _dap_swd_wake,
+    _dap_transfer,
+    install_clean_debug_sequences,
+    install_probe_before_dormant_swj,
+    resolve_host,
+)
 
 REG_PDID = 0x40000000
 
@@ -156,136 +166,73 @@ def _probe_log(msg, color="36"):
 def raw_dp_probe(host, frequency=2000000, adi_version=0):
     """ADIv5/ADIv6 DP detection + init, then read REG_PDID raw.
 
-    Flow (dormant activation only when the DP proves dormant):
-      1. hold nRESET (a previous power-down image must not run)
-      2. line reset + JTAG-to-SWD 0xE79E + line reset + idle
-      3. read DPIDR: ACK OK/WAIT/FAULT = ADIv5 or awake ADIv6,
-         send nothing more; No ACK = dormant state
-      4. only on No ACK: dormant activation (JTAG-to-dormant,
-         Selection Alert, 0x1A, line reset, idle), read DPIDR
-      5. power DP: CTRL/STAT CSYSPWRUPREQ|CDBGPWRUPREQ, poll
-         CSYSPWRUPACK|CDBGPWRUPACK until both set (DP ready)
-      6. clear sticky errors (ABORT), SELECT AP0, MEM-AP
-         CSW/TAR/DRW read REG_PDID
-      7. release nRESET
+    Uses Probe-before-Dormant (never sends dormant activation to an
+    already-awake ADIv6 DP or to an ADIv5 DP) and DP.ABORT=0x1F
+    (including DAPABORT) to clear any stalled AP transfer.
     Returns (pdid, dormant_used). Raises ConnectionError.
     """
     import struct as _struct
-    from elaphurelink_pyocd import ElaphureLinkInterface
+    from elaphurelink_pyocd import ElaphureLinkInterface, RESET_HALT_CATCH_RESET
     ACK_OK = 0b001
     iface = ElaphureLinkInterface(host)
     try:
         _probe_log(f"connect {host} adi_version={adi_version}")
         iface.open()
         iface.raw_command(bytes([0x02, 0x01]))  # DAP_Connect SWD
-        iface.raw_command(bytes([0x11])
-                          + _struct.pack("<I", frequency))
-        _probe_log("assert nRESET (hold during probe)")
-        iface.raw_command(bytes([0x10, 0x00, 0x80])
-                          + _struct.pack("<I", 10000))
-        try:
-            _probe_log("line reset + JTAG-to-SWD 0xE79E")
-            for length, bits in [(51, 0xFFFFFFFFFFFFFF),
-                                 (16, 0xE79E),
-                                 (51, 0xFFFFFFFFFFFFFF), (8, 0)]:
-                iface.raw_command(_swj_packet(length, bits))
-            if adi_version == 6:
-                _probe_log("ADIv6: dormant activation", "33")
-                # unconditionally, no 0xE79E probe first.
-                for length, bits in [
-                        (51, 0xFFFFFFFFFFFFFF),
-                        (39, 0x33BBBBBA),
-                        (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
-                        (12, 0x01A0),
-                        (51, 0xFFFFFFFFFFFFFF), (2, 0)]:
-                    iface.raw_command(_swj_packet(length, bits))
-                ack, dpidr = _dap_transfer(iface, 0x02)
-                if ack != ACK_OK:
-                    raise ConnectionError(
-                        f"DPIDR read after dormant activation "
-                        f"ACK={ack}")
-                dormant = True
-                print(f"DPIDR=0x{dpidr:08x} dormant=True "
-                      "(--adi-version 6)", flush=True)
-            else:
-                ack, dpidr = _dap_transfer(iface, 0x02)
-                dormant = False
-                _probe_log(f"DPIDR read ack={ack} "
-                           f"dpidr={dpidr and hex(dpidr)}",
-                           "32" if ack == ACK_OK else "33")
-            if adi_version == 5 and ack != ACK_OK:
-                raise ConnectionError(
-                    f"DPIDR read ACK={ack} (--adi-version 5, "
-                    "no dormant activation sent)")
-            if adi_version == 0 and ack != ACK_OK:
-                # No ACK (or WAIT/FAULT with no data): try dormant
-                # activation once. WAIT/FAULT with ACK bits present
-                # means a live DP; only No ACK (ack==0) is dormant.
-                if ack != 0:
-                    raise ConnectionError(
-                        f"DPIDR read ACK={ack:#b}, not dormant")
-                dormant = True
-                _probe_log("No ACK: dormant state, "
-                           "dormant activation", "33")
-                for length, bits in [
-                        (51, 0xFFFFFFFFFFFFFF),
-                        (39, 0x33BBBBBA),
-                        (136, 0x19BC0EA2E3DDAFE986852D956209F392FF),
-                        (12, 0x01A0),
-                        (51, 0xFFFFFFFFFFFFFF), (2, 0)]:
-                    iface.raw_command(_swj_packet(length, bits))
-                ack, dpidr = _dap_transfer(iface, 0x02)
-                if ack != ACK_OK:
-                    raise ConnectionError(
-                        f"DPIDR read after dormant activation "
-                        f"ACK={ack}")
-            _probe_log(f"DPIDR=0x{dpidr:08x} "
-                       f"dormant={dormant}", "32")
-            _probe_log("ABORT clear sticky errors")
-            _dap_transfer(iface, 0x00, 0x1E)
-            _probe_log("CTRL/STAT power-up request, "
-                       "poll DP ready")
-            ack, _ = _dap_transfer(iface, 0x04, 0x50000000)
-            if ack != ACK_OK:
-                raise ConnectionError(
-                    f"CTRL/STAT write ACK={ack}")
-            ready = False
-            for _ in range(50):
-                ack, ctrl = _dap_transfer(iface, 0x06)
-                if ack == ACK_OK and ctrl is not None and \
-                        (ctrl & 0xA0000000) == 0xA0000000:
-                    ready = True
-                    break
-                time.sleep(0.01)
-            if not ready:
-                raise ConnectionError(
-                    "DP power-up ACKs never set (DP not ready)")
-            _probe_log("DP ready", "32")
-            _probe_log("SELECT AP0, MEM-AP read PDID")
-            _dap_transfer(iface, 0x08, 0x00000000)
-            ack, _ = _dap_transfer(iface, 0x01, 0x23000052)
-            if ack != ACK_OK:
-                raise ConnectionError(f"AP CSW write ACK={ack}")
-            _dap_transfer(iface, 0x05, REG_PDID)       # TAR
-            ack, pdid = _dap_transfer(iface, 0x0F)     # DRW read
-            if ack != ACK_OK or pdid is None:
-                raise ConnectionError(f"AP DRW read ACK={ack}")
-            # Posted read: second DRW read returns the value on
-            # some APs; if first looks like garbage, read again.
-            ack2, pdid2 = _dap_transfer(iface, 0x0F)
-            if ack2 == ACK_OK and pdid2 is not None and \
-                    profile_for_pdid(pdid)[0] is None and \
-                    profile_for_pdid(pdid2)[0] is not None:
-                pdid = pdid2
-            _probe_log(f"PDID=0x{pdid:08x}", "32")
-            return pdid, dormant
-        finally:
-            _probe_log("release nRESET")
+        iface.raw_command(bytes([0x11]) + _struct.pack("<I", frequency))
+        # Generous WAIT retry count for Wi-Fi / busy AHB
+        iface.raw_command(bytes([0x04, 0]) + _struct.pack("<HH", 500, 100))
+
+        # Prefer ESP32 atomic reset-and-halt if board firmware supports it:
+        # leaves target halted cleanly at instruction 0 of Reset_Handler.
+        fw_res = iface.reset_and_halt(adi_version=adi_version,
+                                      flags=RESET_HALT_CATCH_RESET)
+        dormant = False
+        if fw_res is not None and fw_res[0] == 0:
+            _probe_log(f"fw atomic reset_and_halt OK "
+                       f"dpidr=0x{fw_res[1]:08x} dhcsr=0x{fw_res[2]:08x}",
+                       "32")
+            dormant = (adi_version == 6)
+        else:
+            # Try waking an already-reachable DP first (no blind nRESET).
+            woke = False
             try:
-                iface.raw_command(bytes([0x10, 0x80, 0x80])
-                                  + _struct.pack("<I", 0))
-            except Exception:
-                pass
+                dpidr, dormant = _dap_swd_wake(iface, adi_version)
+                _probe_log(f"DPIDR=0x{dpidr:08x} dormant={dormant}", "32")
+                _dap_power_up_dp(iface)
+                woke = True
+            except Exception as exc:
+                _probe_log(f"direct DP wake failed ({exc}); pulsing nRESET",
+                           "33")
+            if not woke:
+                _probe_log("assert nRESET (hold during DP wake)")
+                iface.raw_command(bytes([0x10, 0x00, 0x80])
+                                  + _struct.pack("<I", 10000))
+                try:
+                    dpidr, dormant = _dap_swd_wake(iface, adi_version)
+                    _probe_log(f"DPIDR=0x{dpidr:08x} dormant={dormant}", "32")
+                    _dap_power_up_dp(iface)
+                finally:
+                    _probe_log("release nRESET (AP access)")
+                    iface.raw_command(bytes([0x10, 0x80, 0x80])
+                                      + _struct.pack("<I", 0))
+                time.sleep(0.01)
+
+        _probe_log("SELECT AP0, MEM-AP read PDID")
+        _dap_transfer(iface, 0x00, 0x1F)  # DAPABORT + clear sticky flags
+        _dap_transfer(iface, 0x08, 0x00000000)
+        ack, _ = _dap_transfer(iface, 0x01, 0x23000052)
+        if ack != ACK_OK:
+            raise ConnectionError(f"AP CSW write ACK={ack}")
+        pdid = _dap_mem_read32(iface, REG_PDID)
+        if pdid is None:
+            raise ConnectionError("AP DRW read PDID failed")
+        if profile_for_pdid(pdid)[0] is None:
+            pdid2 = _dap_mem_read32(iface, REG_PDID)
+            if pdid2 is not None and profile_for_pdid(pdid2)[0] is not None:
+                pdid = pdid2
+        _probe_log(f"PDID=0x{pdid:08x}", "32")
+        return pdid, dormant
     finally:
         try:
             iface.close()
@@ -295,12 +242,10 @@ def raw_dp_probe(host, frequency=2000000, adi_version=0):
 
 def read_pdid(host, frequency=2000000, attempts=2,
               adi_version=0):
-    """Read REG_PDID through a generic Cortex-M session (no pack).
+    """Read REG_PDID through raw SWD probe, falling back to generic pyOCD.
 
-    Tries a plain ADIv5-style connect first, then ADIv6 dormant
-    activation: a live DP must not get a second dormant activation
-    (it knocks it back to dormant), while a dormant DP simply does
-    not ACK the plain attempt. SWD clock stays fixed; no downshift.
+    Respects adi_version strictly: ADIv5 (5) never sends dormant activation;
+    ADIv6 (6) and auto (0) use Probe-before-Dormant.
     Returns (pdid, dormant_used).
     """
     os.environ.setdefault("DAPLINK_HOST", host)
@@ -311,14 +256,17 @@ def read_pdid(host, frequency=2000000, attempts=2,
               "pyOCD session probe", flush=True)
     from elaphurelink_pyocd import make_probe
     from pyocd.core.session import Session
+    install_probe_before_dormant_swj()
+    install_clean_debug_sequences()
     last_exc = None
-    # attach first; under-reset last: a previous power-down image
-    # sleeps the SWD port, only holding nRESET keeps it from
-    # running before the probe connects.
-    for dormant, connect_mode in ((False, "attach"),
-                                  (True, "attach"),
-                                  (False, "under-reset"),
-                                  (True, "under-reset")):
+    if adi_version == 5:
+        combos = ((False, "attach"), (False, "under-reset"))
+    elif adi_version == 6:
+        combos = ((True, "attach"), (True, "under-reset"))
+    else:
+        combos = ((False, "attach"), (True, "attach"),
+                  (False, "under-reset"), (True, "under-reset"))
+    for dormant, connect_mode in combos:
         for attempt in range(1, attempts + 1):
             session = None
             try:
@@ -399,6 +347,14 @@ POWERDOWN_RE = re.compile(
     r"SYS_PowerDown_MinCurrent|TK_PowerDownMode|GPIO_PowerDown|"
     r"I2C_Wakeup_Slave|SYS_BODWakeup)([/_.]|$)")
 
+# Images more likely to perturb MPU, WDT, clocks, or low-power states.
+# With --defer-risky they are sorted to the end of the shard so normal
+# images complete first.
+RISKY_RE = re.compile(
+    r"(PowerDown|Wakeup|DPDMode|SPDMode|NPDMode|TicklessIdle|"
+    r"MPU|WDT|WWDT|BOD|LVD|ClockDetector|TrustZone|Hard_Fault)",
+    re.IGNORECASE)
+
 
 def special_reason(rel, segments, profile):
     """Why an image is not a standalone APROM program, or ''.
@@ -409,9 +365,10 @@ def special_reason(rel, segments, profile):
     APROM. MultiBoot Boot1-3 (APROM offsets) and LDROM/ISP images
     fail the start-address test.
     """
-    if SPECIAL_RE.search(rel):
+    rel_posix = rel.replace("\\", "/")
+    if SPECIAL_RE.search(rel_posix):
         return "special image path (LDROM/ISP/Secure/XOM/...)"
-    if POWERDOWN_RE.search(rel):
+    if POWERDOWN_RE.search(rel_posix):
         return ("power-down image: enters CLK_PowerDown and waits "
                 "for an external wake source, SWD unavailable "
                 "after reset")
@@ -448,26 +405,59 @@ class UartCapture:
         self.thread = None
         self.stop = threading.Event()
 
-    def start(self):
+    def _open_sock(self):
         if os.environ.get("DAPLINK_TUNNEL_PROXY") == "1":
             from elaphurelink_pyocd import _connect_via_tunnel
-            self.sock = _connect_via_tunnel(self.host, self.port, 15.0)
+            s = _connect_via_tunnel(self.host, self.port, 15.0)
         else:
-            self.sock = socket.create_connection((self.host, self.port), 15.0)
-        self.sock.settimeout(0.5)
+            s = socket.create_connection((self.host, self.port), 15.0)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        if hasattr(socket, "SIO_KEEPALIVE_VALS"):
+            try:
+                s.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 5000, 1000))
+            except OSError:
+                pass
+        else:
+            for opt, val in (("TCP_KEEPIDLE", 5),
+                             ("TCP_KEEPINTVL", 2),
+                             ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, opt):
+                    try:
+                        s.setsockopt(socket.IPPROTO_TCP,
+                                     getattr(socket, opt), val)
+                    except OSError:
+                        pass
+        s.settimeout(0.5)
+        return s
+
+    def start(self):
+        self.sock = self._open_sock()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
     def _run(self):
         while not self.stop.is_set():
+            if self.sock is None:
+                try:
+                    self.sock = self._open_sock()
+                except OSError:
+                    time.sleep(1.0)
+                    continue
             try:
                 data = self.sock.recv(4096)
             except socket.timeout:
                 continue
             except OSError:
-                break
+                data = b""
             if not data:
-                break
+                # Reconnect automatically if Wi-Fi momentarily dropped TCP2UART.
+                try:
+                    self.sock.close()
+                except OSError:
+                    pass
+                self.sock = None
+                time.sleep(1.0)
+                continue
             self.chunks.append((time.monotonic(), data))
 
     def bytes_since(self, ts):
@@ -484,7 +474,8 @@ class UartCapture:
             self.thread.join(timeout=2)
 
 
-def flash_one(bin_path, args):
+def flash_one_subprocess(bin_path, args):
+    """Legacy per-image subprocess flasher (opt-in via --subprocess-flash)."""
     cmd = [sys.executable, str(Path(__file__).parent / "fast_flash.py"),
            str(bin_path),
            "--target", args.target,
@@ -492,17 +483,16 @@ def flash_one(bin_path, args):
            "--flm", args.profile["flm"],
            "--frequency", str(args.frequency),
            "--connect-mode", args.connect_mode,
+           "--adi-version", str(args.adi_version),
            "--host", args.host]
     if args.profile["dormant"]:
         cmd.append("--dormant")
-    # Stream output so we know when fast_flash reset+resumed the
-    # target ("programmed, verified, target running"): UART bytes
-    # before that belong to the previous image, which keeps running
-    # until the debug session halts it well into the flash.
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
     lines, resumed_at = [], None
-    deadline = time.monotonic() + args.flash_timeout
+    size = bin_path.stat().st_size
+    timeout = max(args.flash_timeout, 300 + size // 512)
+    deadline = time.monotonic() + timeout
     try:
         for line in proc.stdout:
             lines.append(line.rstrip())
@@ -510,7 +500,7 @@ def flash_one(bin_path, args):
                 resumed_at = time.monotonic()
             if time.monotonic() > deadline:
                 proc.kill()
-                return False, f"flash timed out after {args.flash_timeout}s", None
+                return False, f"flash timed out after {timeout}s", None
         proc.wait(timeout=30)
     except subprocess.TimeoutExpired:
         proc.kill()
@@ -611,12 +601,17 @@ def main():
     ap.add_argument("--shard-count", type=int, default=1)
     ap.add_argument("--limit", type=int, default=0,
                     help="max images to test (0 = all in shard)")
-    ap.add_argument("--run-seconds", type=float, default=5.0,
+    ap.add_argument("--run-seconds", type=float, default=2.0,
                     help="UART capture window after flashing each image")
     ap.add_argument("--host", default=os.environ.get("DAPLINK_HOST",
                                                      "100.67.155.22"),
                     help="DAP board tailnet address")
     ap.add_argument("--uart-port", type=int, default=1234)
+    ap.add_argument("--part-number", default="",
+                    help="MCU part number (e.g. M252KG6AE); "
+                         "looked up in the CMSIS pack PDSC for "
+                         "ROM/RAM size and FLM, overrides "
+                         "--target and profile FLM/APROM size")
     ap.add_argument("--target", default="",
                     help="pyOCD target override (default: series "
                          "profile target)")
@@ -653,9 +648,30 @@ def main():
     ap.add_argument("--max-consecutive-flash-fail", type=int, default=5,
                     help="abort after this many flash failures in a "
                          "row (target likely locked up); 0 = never abort")
+    ap.add_argument("--resume", action="store_true",
+                    help="resume from existing --results-json, skipping "
+                         "images that already completed (non-flash-fail)")
+    ap.add_argument("--defer-risky", action="store_true",
+                    help="move PowerDown/Wakeup/MPU/WDT/Clock/TrustZone "
+                         "images to the end of the shard")
+    ap.add_argument("--subprocess-flash", action="store_true",
+                    help="spawn a separate fast_flash.py subprocess per "
+                         "image instead of using one persistent session")
     ap.add_argument("--list-only", action="store_true",
                     help="print the selected images and exit (no board)")
     args = ap.parse_args()
+
+    # Resolve mDNS (.local) or hostname once up front so repeated
+    # connections do not pay ~1 s Windows mDNS lookup each time.
+    if args.series == "auto" or not args.list_only:
+        try:
+            resolved = resolve_host(args.host)
+            if resolved != args.host:
+                print(f"resolved {args.host} -> {resolved}", flush=True)
+                args.host = resolved
+        except Exception as exc:
+            print(f"error: cannot resolve host {args.host}: {exc}", flush=True)
+            return 1
 
     # Series detection: PDID decides the profile (pack, target,
     # APROM geometry, dormant). --series forces a profile for
@@ -694,6 +710,25 @@ def main():
         args.profile = SERIES_PROFILES[args.series]
     if not args.target:
         args.target = args.profile["target"]
+    if args.part_number:
+        args.pack = ensure_pack(args.profile, args.pack,
+                                args.pack_dir)
+        from fast_flash import pdsc_devices
+        want = args.part_number.upper()
+        match = [d for d in pdsc_devices(args.pack)
+                 if d["name"].upper() == want]
+        if not match:
+            print(f"error: part number {args.part_number} not "
+                  f"found in PDSC of {args.pack}", flush=True)
+            return 1
+        d = match[0]
+        args.target = want.lower()
+        args.profile = dict(args.profile)
+        args.profile["flm"] = d["flm"]
+        args.profile["aprom_size"] = d["rom_size"]
+        print(f"part {want}: ROM {d['rom_size']//1024}KB "
+              f"RAM {d['ram_size']//1024}KB flm={d['flm']}",
+              flush=True)
     if args.detect_only:
         args.pack = ensure_pack(args.profile, args.pack,
                                 args.pack_dir)
@@ -714,6 +749,8 @@ def main():
     total_found = len(bins)
     bins = [b for i, b in enumerate(bins)
             if i % args.shard_count == args.shard_index]
+    if args.defer_risky:
+        bins = sorted(bins, key=lambda b: bool(RISKY_RE.search(str(b))))
     if args.limit:
         bins = bins[:args.limit]
     from fast_flash import load_image as _load
@@ -756,6 +793,20 @@ def main():
         return 1
 
     results = []
+    done_paths = set()
+    if args.resume and Path(args.results_json).is_file():
+        try:
+            prev = json.loads(Path(args.results_json).read_text())
+            for r in prev.get("results", []):
+                if r.get("status") != "flash-fail":
+                    results.append(r)
+                    done_paths.add(r["path"])
+            print(f"resuming from {args.results_json}: keeping "
+                  f"{len(results)} completed image(s)", flush=True)
+        except Exception as exc:
+            print(f"warning: could not load {args.results_json} for "
+                  f"--resume ({exc}); starting fresh", flush=True)
+
     # One persistent UART connection for the whole batch: reconnecting
     # per image makes the bridge replay buffered output from the
     # previous image into the next one's capture.
@@ -765,6 +816,21 @@ def main():
     except OSError as exc:
         print(f"cannot connect to TCP2UART {args.host}:{args.uart_port}: {exc}")
         return 1
+
+    flash_session = None
+    if not args.subprocess_flash:
+        from fast_flash import FlashSession
+        flash_session = FlashSession(
+            host=args.host,
+            target=args.target,
+            pack=args.pack,
+            flm=args.profile["flm"],
+            frequency=args.frequency,
+            connect_mode=args.connect_mode,
+            dormant=args.profile["dormant"],
+            adi_version=args.adi_version,
+        )
+
     t_batch = time.monotonic()
     consecutive_flash_fail = 0
     aborted_reason = ""
@@ -774,8 +840,13 @@ def main():
         write_results(results, args, t_batch, len(bins),
                       complete=False)
 
-    for idx, bin_path in enumerate(bins, 1):
+    try:
+      for idx, bin_path in enumerate(bins, 1):
         rel = str(bin_path.relative_to(root))
+        if rel in done_paths:
+            print(f"=== [{idx}/{len(bins)}] {rel} [resumed: already done] ===",
+                  flush=True)
+            continue
         # Intel HEX text is ~2.8x the image; size/span come from
         # the parsed segments, not the file size.
         segments = []
@@ -804,12 +875,21 @@ def main():
             rec.update(status="skipped",
                        detail=f"image span {span} outside APROM "
                               f"{args.profile['aprom_size'] // 1024} KB")
-            print(f"--- skipped: {rec['detail']}", flush=True)
+            msg = f"Warning: image over size, skipped: {rec['detail']}"
+            if not os.environ.get("NO_COLOR") and sys.stdout.isatty():
+                print(f"\033[33m{msg}\033[0m", flush=True)
+            else:
+                print(msg, flush=True)
             record(rec)
             continue
 
         t_flash = time.monotonic()
-        ok, tail, resumed_at = flash_one(bin_path, args)
+        img_timeout = max(args.flash_timeout, 120 + size // 512)
+        if flash_session is not None:
+            ok, tail, resumed_at = flash_session.flash_image(
+                segments, size, timeout=img_timeout)
+        else:
+            ok, tail, resumed_at = flash_one_subprocess(bin_path, args)
         rec["flash_seconds"] = round(time.monotonic() - t_flash, 1)
         if not ok:
             rec.update(status="flash-fail", detail=tail)
@@ -833,7 +913,7 @@ def main():
         # print can precede fast_flash exit by seconds while the
         # session closes over a high-latency link), then run the
         # full window.
-        cutoff = (resumed_at - 2.0) if resumed_at else t_flash
+        cutoff = (resumed_at - 0.5) if resumed_at else t_flash
         time.sleep(args.run_seconds)
         data = uart.bytes_since(cutoff)
         if not data.strip():
@@ -850,17 +930,29 @@ def main():
         if args.inspect_cpu == "all" or \
                 (args.inspect_cpu == "no-uart"
                  and rec["status"] == "no-uart"):
-            cpu_state, cpu_detail = inspect_one(args)
+            if flash_session is not None:
+                cpu_state, cpu_detail = flash_session.inspect_cpu()
+            else:
+                cpu_state, cpu_detail = inspect_one(args)
             rec["cpu_state"] = cpu_state
             rec["cpu_detail"] = cpu_detail
             if rec["status"] == "no-uart":
                 # Refine: no-uart-fault / -lockup / -sleep / -loop /
                 # -running / -halted / -inspect-fail
                 rec["status"] = f"no-uart-{cpu_state}"
-            print(f"--- CPU: {cpu_detail}", flush=True)
+            hardfault = ("vectactive=3" in cpu_detail
+                         or cpu_state in ("fault", "lockup"))
+            if hardfault and not os.environ.get("NO_COLOR") \
+                    and sys.stdout.isatty():
+                print(f"\033[31m--- CPU HARDFAULT: "
+                      f"{cpu_detail}\033[0m", flush=True)
+            else:
+                print(f"--- CPU: {cpu_detail}", flush=True)
         record(rec)
-
-    uart.close()
+    finally:
+        if flash_session is not None:
+            flash_session.close()
+        uart.close()
     counts, elapsed = write_results(
         results, args, t_batch, len(bins),
         complete=not aborted_reason, aborted_reason=aborted_reason)
