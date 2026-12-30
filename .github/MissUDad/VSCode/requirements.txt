@@ -1,0 +1,6 @@
+cbor
+cbor2
+intelhex
+cryptography
+click
+cffi
