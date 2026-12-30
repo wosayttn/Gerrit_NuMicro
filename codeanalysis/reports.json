@@ -59,13 +59,13 @@
     "branch": "MS70_M251",
     "file": "code-analysis-summary-MS70_M251.html",
     "stage1": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 49,
+      "cppcheck": 3
     },
     "stage2": {
-      "status": "Pass",
-      "misra": 0,
+      "status": "Fail",
+      "misra": 4,
       "cppcheck": 0
     }
   },
