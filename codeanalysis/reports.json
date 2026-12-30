@@ -3,14 +3,14 @@
     "branch": "MS20_M2354",
     "file": "code-analysis-summary-MS20_M2354.html",
     "stage1": {
-      "status": "Pass",
-      "misra": 0,
+      "status": "Fail",
+      "misra": 21,
       "cppcheck": 0
     },
     "stage2": {
       "status": "Fail",
-      "misra": 1945,
-      "cppcheck": 55
+      "misra": 527,
+      "cppcheck": 10
     }
   },
   {
