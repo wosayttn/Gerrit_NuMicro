@@ -143,13 +143,13 @@
     "branch": "MS70_NUC121",
     "file": "code-analysis-summary-MS70_NUC121.html",
     "stage1": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 463,
+      "cppcheck": 6
     },
     "stage2": {
-      "status": "Pass",
-      "misra": 0,
+      "status": "Fail",
+      "misra": 9,
       "cppcheck": 0
     }
   }
