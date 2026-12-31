@@ -32,7 +32,9 @@ The Windows bundle (`cppcheck.exe`, DLLs, `cfg/`, `lang/`, `platforms/`,
 `addons/`) is not needed: the installed package provides the binary, the
 MISRA addon, and the HTML report generator. The MISRA rule-text file is not stored
 in this repository; set `MISRA_RULE_TEXTS=/path/to/MISRA_C_2012_Rules.txt`
-locally if full rule headings are wanted in the report.
+locally if full rule headings are wanted in the report. In CI the workflow
+restores it from the base64-encoded `MISRA_RULE_TEXTS_B64` Actions secret
+onto the runner only, so the file never appears in the repo.
 
 ## Run
 

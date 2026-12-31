@@ -50,6 +50,23 @@ jobs:
           "$HOME/.local/cppcheck-2.23.0/bin/cppcheck" --version
           python3 --version
 
+      # The MISRA rule-text file is internal and must not live in the repo.
+      # It is stored base64-encoded in the MISRA_RULE_TEXTS_B64 Actions
+      # secret and materialized only on the runner; without the secret the
+      # analysis still runs and reports rule ids with generic messages.
+      - name: Restore MISRA rule texts from secret
+        shell: bash
+        env:
+          MISRA_RULE_TEXTS_B64: ${{ secrets.MISRA_RULE_TEXTS_B64 }}
+        run: |
+          if [ -n "$MISRA_RULE_TEXTS_B64" ]; then
+            printf '%s' "$MISRA_RULE_TEXTS_B64" | base64 --decode > "$RUNNER_TEMP/MISRA_C_2012_Rules.txt"
+            echo "MISRA_RULE_TEXTS=$RUNNER_TEMP/MISRA_C_2012_Rules.txt" >> "$GITHUB_ENV"
+            echo "MISRA rule texts restored from secret."
+          else
+            echo "MISRA_RULE_TEXTS_B64 secret not set; reports will show rule ids only."
+          fi
+
       - name: Code analysis
         shell: bash
         run: |
