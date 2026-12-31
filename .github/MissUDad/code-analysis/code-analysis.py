@@ -1,5 +1,6 @@
 import subprocess
 import os
+import re
 import glob
 import json
 import shutil
@@ -52,6 +53,36 @@ PINNED_CONFIG_DEFINES = [
     '-U__ti__',
     '-U__CSMC__',
 ]
+
+# Quiet mode (CODE_ANALYSIS_QUIET=1, set by the CI workflow): only the
+# cppcheck "n/total files checked xx% done" progress lines are printed;
+# configuration dumps, command echoes, and summary paths are suppressed.
+QUIET = os.environ.get('CODE_ANALYSIS_QUIET') == '1'
+PROGRESS_LINE = re.compile(r'^\d+/\d+ files checked \d+% done$')
+
+
+def log(*args, **kwargs):
+    if not QUIET:
+        print(*args, **kwargs)
+
+
+def run_cppcheck(cppcheck_cmd):
+    """Run cppcheck, forwarding only progress lines in quiet mode."""
+    if not QUIET:
+        return subprocess.run(cppcheck_cmd, check=False)
+    process = subprocess.Popen(
+        cppcheck_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        errors='replace',
+    )
+    for line in process.stdout:
+        line = line.rstrip('\n')
+        if PROGRESS_LINE.match(line):
+            print(line, flush=True)
+    process.wait()
+    return process
 
 
 def find_cppcheck_binary():
@@ -1238,11 +1269,11 @@ def run_cppcheck_phase(
 
     scope_paths = collect_scope_paths(bsp_abs_path, scope_file_path)
 
-    print(f'[{phase_name}] Scope file -> {scope_file_path}')
+    log(f'[{phase_name}] Scope file -> {scope_file_path}')
 
     if not os.path.exists(scope_file_path):
         skip_message = f'[{phase_name}] Scope file not found. Skip stage.'
-        print(skip_message)
+        log(skip_message)
         return {
             'stage_name': phase_name,
             'returncode': 0,
@@ -1255,7 +1286,7 @@ def run_cppcheck_phase(
 
     if not scope_paths:
         skip_message = f'[{phase_name}] Scope file is empty. Skip stage.'
-        print(skip_message)
+        log(skip_message)
         return {
             'stage_name': phase_name,
             'returncode': 0,
@@ -1272,7 +1303,7 @@ def run_cppcheck_phase(
             f'[{phase_name}] cppcheck executable not found in PATH. '
             'Install cppcheck (e.g. apt-get install cppcheck) or set CPPCHECK.'
         )
-        print(skip_message)
+        log(skip_message)
         return {
             'stage_name': phase_name,
             'returncode': 2,
@@ -1289,7 +1320,7 @@ def run_cppcheck_phase(
             f'[{phase_name}] MISRA addon (misra.py) not found. '
             'Install the cppcheck package addons or set CPPCHECK_MISRA_ADDON.'
         )
-        print(skip_message)
+        log(skip_message)
         return {
             'stage_name': phase_name,
             'returncode': 2,
@@ -1325,13 +1356,13 @@ def run_cppcheck_phase(
         cppcheck_cmd.extend(['-I', inc])
 
     for scope_path in scope_paths:
-        print(f'[{phase_name}] {scope_path}')
+        log(f'[{phase_name}] {scope_path}')
         cppcheck_cmd.extend([scope_path])
 
-    print(cppcheck_cmd)
-    print(' ')
+    log(cppcheck_cmd)
+    log(' ')
 
-    result_cppcheck_cmd = subprocess.run(cppcheck_cmd, check=False)
+    result_cppcheck_cmd = run_cppcheck(cppcheck_cmd)
 
     # Clean up leftover .dump/.ctu-info files produced by addon execution
     # (may remain when the addon crashes or when multi-threaded cleanup is
@@ -1362,7 +1393,7 @@ def run_cppcheck_phase(
         cppcheck_html_summary_abs_path,
         bsp_abs_path,
     )
-    print(f'[{phase_name}] Generated summary log: ' + cppcheck_log_abs_path)
+    log(f'[{phase_name}] Generated summary log: ' + cppcheck_log_abs_path)
 
     if os.path.exists(cppcheck_report_abs_path):
         shutil.copyfile(cppcheck_report_abs_path, legacy_cppcheck_report_abs_path)
@@ -1374,7 +1405,7 @@ def run_cppcheck_phase(
         shutil.copyfile(cppcheck_html_summary_abs_path, legacy_cppcheck_html_summary_abs_path)
 
     if result_cppcheck_cmd.returncode != 0:
-        print(f'[{phase_name}] Cppcheck exited with code {result_cppcheck_cmd.returncode}')
+        log(f'[{phase_name}] Cppcheck exited with code {result_cppcheck_cmd.returncode}')
 
         if not username.startswith('sasms00jenkins'):
             cppcheck_output_html_abs_path = os.path.join(cppcheck_output_abs_path, f'cppcheck_html_{phase_suffix}')
@@ -1386,10 +1417,12 @@ def run_cppcheck_phase(
                     '--report-dir=' + cppcheck_output_html_abs_path,
                     '--title=CppCheck-MISRA-C Report'
                 ]
-                print(htmlreport_cmd)
-                subprocess.run(htmlreport_cmd, check=False)
+                log(htmlreport_cmd)
+                subprocess.run(htmlreport_cmd, check=False,
+                               stdout=subprocess.DEVNULL if QUIET else None,
+                               stderr=subprocess.DEVNULL if QUIET else None)
             else:
-                print(f'[{phase_name}] cppcheck-htmlreport not found; skip HTML report.')
+                log(f'[{phase_name}] cppcheck-htmlreport not found; skip HTML report.')
 
             parent_dirname = os.path.dirname(cppcheck_output_abs_path)
             base_dirname = os.path.basename(cppcheck_output_abs_path)
@@ -1398,7 +1431,7 @@ def run_cppcheck_phase(
             zip_path = os.path.join(parent_dirname, f'code-analysis-report_{timestamp}')
             shutil.make_archive(zip_path, 'zip', root_dir=parent_dirname, base_dir=base_dirname)
     else:
-        print(f'[{phase_name}] Cppcheck completed successfully.')
+        log(f'[{phase_name}] Cppcheck completed successfully.')
 
     return {
         'stage_name': phase_name,
@@ -1428,7 +1461,7 @@ def main():
                 os.remove(stale_file_path)
 
     username = os.environ.get('USER') or os.environ.get('USERNAME', '')
-    print('User-> ' + username, flush=True)
+    log('User-> ' + username, flush=True)
 
     if len(sys.argv) < 2:
         print('[ERROR] BSP path argument is required.')
@@ -1436,7 +1469,7 @@ def main():
 
     bsp_abs_path = os.path.abspath(sys.argv[1])
 
-    print('BSP Path-> ' + bsp_abs_path)
+    log('BSP Path-> ' + bsp_abs_path)
 
     if not os.path.exists(bsp_abs_path):
         print(f"[ERROR] BSP path does not exist: {bsp_abs_path}")
@@ -1464,11 +1497,11 @@ def main():
     )
 
     write_cppcheck_files_others(bsp_abs_path, cppcheck_files_others_abs_path)
-    print('Auto-generated scope file -> ' + cppcheck_files_others_abs_path)
+    log('Auto-generated scope file -> ' + cppcheck_files_others_abs_path)
 
-    print('Scanning for include directories in the following subdirectories:')
+    log('Scanning for include directories in the following subdirectories:')
     for include_dir in INCLUDE_SCAN_SUBDIRS:
-        print(os.path.join(bsp_abs_path, include_dir))
+        log(os.path.join(bsp_abs_path, include_dir))
 
     include_dirs = collect_include_dirs(bsp_abs_path, INCLUDE_SCAN_SUBDIRS)
     for scope_file_path in (cppcheck_files_abs_path, cppcheck_files_others_abs_path):
@@ -1478,18 +1511,18 @@ def main():
             )
         )
 
-    print('Scanning for include directories completed.')
-    print(' ')
-    print('Found the following include directories:')
+    log('Scanning for include directories completed.')
+    log(' ')
+    log('Found the following include directories:')
     for include_dir in include_dirs:
-        print(include_dir)
-    print(' ')
+        log(include_dir)
+    log(' ')
 
     stage_selection = os.environ.get('CODE_ANALYSIS_STAGE', 'both').lower()
 
     def skipped_stage(stage_name, scope_file_path):
         skip_message = f'[{stage_name}] Skip stage (CODE_ANALYSIS_STAGE={stage_selection}).'
-        print(skip_message)
+        log(skip_message)
         return {
             'stage_name': stage_name,
             'returncode': 0,

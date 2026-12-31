@@ -23,14 +23,14 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Cache cppcheck 2.23.0
+      - name: Cache cppcheck
         id: cache-cppcheck
         uses: actions/cache@v4
         with:
           path: ~/.local/cppcheck-2.23.0
           key: cppcheck-2.23.0-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Build cppcheck 2.23.0 from the official repository
+      - name: Build cppcheck from the official repository
         if: steps.cache-cppcheck.outputs.cache-hit != 'true'
         shell: bash
         run: |
@@ -43,7 +43,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/cppcheck-2.23.0/build" -j"$(nproc)"
           cmake --install "$RUNNER_TEMP/cppcheck-2.23.0/build"
 
-      - name: Use cppcheck 2.23.0
+      - name: Use cppcheck
         shell: bash
         run: |
           echo "$HOME/.local/cppcheck-2.23.0/bin" >> "$GITHUB_PATH"
@@ -69,8 +69,10 @@ jobs:
 
       - name: Code analysis
         shell: bash
+        env:
+          CODE_ANALYSIS_QUIET: '1'
         run: |
-          set +e -x
+          set +e
 
           python3 "$GITHUB_WORKSPACE/.github/MissUDad/code-analysis/code-analysis.py" "$GITHUB_WORKSPACE"
           ret=$?
@@ -100,10 +102,6 @@ jobs:
 
             echo $STR_ATTACHMENT >> "$GITHUB_WORKSPACE/attachments.txt"
 
-          else
-
-            echo "🎉 Code analysis script succeeded!"
-
           fi
 
           # Prepare GitHub Pages deployment (always run)
@@ -127,7 +125,7 @@ jobs:
           fi
 
           # Generate reports.json and index.html with Stage 1 / Stage 2 info
-          python3 "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR" > /dev/null
 
           exit $ret
 

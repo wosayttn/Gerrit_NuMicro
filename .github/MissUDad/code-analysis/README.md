@@ -55,6 +55,7 @@ Useful environment variables:
 | `CODE_ANALYSIS_JOBS` | cppcheck `-j` value (default: CPU count) |
 | `CODE_ANALYSIS_STAGE` | `stage1`, `stage2`, or `both` (default) |
 | `CODE_ANALYSIS_SCOPE_FILE` | stage1 scope file override (smoke tests) |
+| `CODE_ANALYSIS_QUIET` | `1` prints only `n/total files checked` progress lines (CI) |
 
 ## Configuration
 
