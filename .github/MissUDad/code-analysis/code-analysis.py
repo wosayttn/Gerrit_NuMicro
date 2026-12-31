@@ -320,6 +320,33 @@ def append_key_value(summary_lines, key, value, indent=0):
     summary_lines.append(f"{' ' * indent}{key}: {value}")
 
 
+# Inline styles for the summary HTML. The same document is published on
+# gh-pages and embedded in the failure mail body; Outlook drops <style>
+# blocks and does not support grid/flex, so every element carries its
+# own inline style and layout uses block/table only. The <style> block
+# in the page head is a progressive enhancement for browsers.
+EMAIL_STYLES = {
+    'body': "margin:0;padding:24px;font-family:'Segoe UI',Arial,sans-serif;background:#f5f7fb;color:#1f2937;",
+    'container': "max-width:1280px;margin:0 auto;background:#ffffff;border:1px solid #d0d7de;border-radius:10px;overflow:hidden;",
+    'header': "padding:18px 22px;background:#0f172a;color:#f8fafc;font-size:24px;font-weight:700;",
+    'content': "padding:20px;",
+    'stage-section': "border:1px solid #d0d7de;border-radius:10px;overflow:hidden;background:#ffffff;margin:0 0 20px 0;",
+    'stage-title': "margin:0;padding:14px 18px;background:#e2e8f0;color:#0f172a;font-size:22px;font-weight:700;",
+    'stage-panel': "border-top:1px solid #d0d7de;padding:16px 18px;background:#ffffff;",
+    'panel-title': "margin:0 0 12px 0;font-size:18px;font-weight:700;color:#0f172a;",
+    'subsection-title': "margin:14px 0 8px 0;font-size:15px;font-weight:700;color:#1e293b;",
+    'summary-line': "white-space:pre-wrap;word-break:break-word;line-height:1.55;font-family:Consolas,'Courier New',monospace;font-size:13px;",
+    'summary-blank': "height:0.8em;font-size:13px;",
+    'scope-list': "margin:0;padding-left:22px;line-height:1.6;font-size:13px;",
+    'summary-section': "border:1px solid #d0d7de;border-radius:8px;padding:16px 18px;background:#ffffff;margin:0 0 20px 0;",
+    'overview-section': "background:#f8fafc;",
+    'section-title': "margin:0 0 12px 0;font-size:18px;font-weight:700;color:#0f172a;",
+}
+
+def style_attr(name, extra=''):
+    return f' style="{EMAIL_STYLES[name]}{extra}"'
+
+
 def render_summary_lines_html(lines):
     """Render plain-text summary lines as HTML blocks preserving indentation."""
     rendered_lines = []
@@ -331,15 +358,21 @@ def render_summary_lines_html(lines):
 
         if current_line and next_line and len(next_line) == len(current_line) and set(next_line) == {'-'}:
             rendered_lines.append(
-                f'<div class="subsection-title">{html.escape(current_line)}</div>'
+                f'<div class="subsection-title"{style_attr("subsection-title")}>'
+                f'{html.escape(current_line)}</div>'
             )
             line_index += 2
             continue
 
         if current_line:
-            rendered_lines.append(f'<div class="summary-line">{html.escape(current_line)}</div>')
+            indent = len(current_line) - len(current_line.lstrip(' '))
+            padding = f'padding-left:{indent * 7}px;' if indent else ''
+            rendered_lines.append(
+                f'<div class="summary-line"{style_attr("summary-line", padding)}>'
+                f'{html.escape(current_line.strip())}</div>'
+            )
         else:
-            rendered_lines.append('<div class="summary-blank"></div>')
+            rendered_lines.append(f'<div class="summary-blank"{style_attr("summary-blank")}></div>')
 
         line_index += 1
 
@@ -393,9 +426,10 @@ def build_summary_section_html(title, lines, extra_class=''):
     if extra_class:
         section_class = f'{section_class} {extra_class}'
 
+    extra = EMAIL_STYLES['overview-section'] if extra_class == 'overview-section' else ''
     return (
-        f'<section class="{section_class}">'
-        f'<h2 class="section-title">{html.escape(title)}</h2>'
+        f'<section class="{section_class}"{style_attr("summary-section", extra)}>'
+        f'<h2 class="section-title"{style_attr("section-title")}>{html.escape(title)}</h2>'
         f'{render_summary_lines_html(lines)}'
         f'</section>'
     )
@@ -507,16 +541,14 @@ def write_summary_html_from_text(summary_text, summary_html_path):
         }}
     </style>
 </head>
-<body>
-    <div class=\"container\">
-        <div class=\"header\">Cppcheck Summary</div>
-        <div class=\"content\">
+<body style="{EMAIL_STYLES['body']}">
+    <div class=\"container\" style="{EMAIL_STYLES['container']}">
+        <div class=\"header\" style="{EMAIL_STYLES['header']}">Cppcheck Summary</div>
+        <div class=\"content\" style="{EMAIL_STYLES['content']}">
             {overview_html}
-            <div class=\"section-grid\">
-                {misra_html}
-                {cppcheck_html}
-            </div>
-            <div class=\"section-stack\">{' '.join(secondary_sections_html)}</div>
+            {misra_html}
+            {cppcheck_html}
+            {' '.join(secondary_sections_html)}
         </div>
     </div>
 </body>
@@ -598,13 +630,15 @@ def format_cppcheck_lines_for_html(lines):
 def build_scope_list_html(scope_paths, root_path=None):
     """Build HTML list items for stage scope entries."""
     if not scope_paths:
-        return '<div class="summary-line">No scope entries.</div>'
+        return f'<div class="summary-line"{style_attr("summary-line")}>No scope entries.</div>'
 
     scope_items = []
     for scope_path in scope_paths:
-        scope_items.append(f'<li>{html.escape(format_scope_path(scope_path, root_path))}</li>')
+        scope_items.append(
+            f'<li style="margin:2px 0;">{html.escape(format_scope_path(scope_path, root_path))}</li>'
+        )
 
-    return f'<ul class="scope-list">{"".join(scope_items)}</ul>'
+    return f'<ul class="scope-list"{style_attr("scope-list")}>{"".join(scope_items)}</ul>'
 
 
 def capitalize_heading(text):
@@ -628,8 +662,8 @@ def build_stage_panel_html(title, body_html, extra_class=''):
         panel_class = f'{panel_class} {extra_class}'
 
     return (
-        f'<section class="{panel_class}">'
-        f'<h3 class="panel-title">{html.escape(capitalize_heading(title))}</h3>'
+        f'<section class="{panel_class}"{style_attr("stage-panel")}>'
+        f'<h3 class="panel-title"{style_attr("panel-title")}>{html.escape(capitalize_heading(title))}</h3>'
         f'{body_html}'
         f'</section>'
     )
@@ -681,13 +715,12 @@ def build_stage_section_html(stage_result, root_path=None):
     misra_html = render_summary_lines_html(misra_lines)
 
     return (
-        f'<section class="stage-section">'
-        f'<h2 class="stage-title">{html.escape(capitalize_heading(stage_result["stage_name"]))}</h2>'
-        f'<div class="stage-grid">'
+        f'<section class="stage-section"{style_attr("stage-section")}>'
+        f'<h2 class="stage-title"{style_attr("stage-title")}>'
+        f'{html.escape(capitalize_heading(stage_result["stage_name"]))}</h2>'
         f'{build_stage_panel_html("scope", scope_html, "scope-panel")}'
         f'{build_stage_panel_html("cppcheck", cppcheck_html)}'
         f'{build_stage_panel_html("misra", misra_html)}'
-        f'</div>'
         f'</section>'
     )
 
@@ -732,19 +765,17 @@ def build_violations_file_scope_html(stage_results, root_path=None):
     all_violation_files = collect_all_violation_files(stage_results)
 
     if not all_violation_files:
-        scope_html = '<div class="summary-line">No violation files.</div>'
+        scope_html = f'<div class="summary-line"{style_attr("summary-line")}>No violation files.</div>'
     else:
         scope_items = ''.join(
-            f'<li>{html.escape(vf)}</li>' for vf in all_violation_files
+            f'<li style="margin:2px 0;">{html.escape(vf)}</li>' for vf in all_violation_files
         )
-        scope_html = f'<ul class="scope-list">{scope_items}</ul>'
+        scope_html = f'<ul class="scope-list"{style_attr("scope-list")}>{scope_items}</ul>'
 
     return (
-        f'<section class="stage-section">'
-        f'<h2 class="stage-title">Violations File Scope</h2>'
-        f'<div class="stage-grid">'
-        f'<section class="stage-panel scope-panel">{scope_html}</section>'
-        f'</div>'
+        f'<section class="stage-section"{style_attr("stage-section")}>'
+        f'<h2 class="stage-title"{style_attr("stage-title")}>Violations File Scope</h2>'
+        f'<section class="stage-panel scope-panel"{style_attr("stage-panel")}>{scope_html}</section>'
         f'</section>'
     )
 
@@ -759,29 +790,56 @@ def get_stage_status_label(stage_result):
 
 
 def build_graph_section_html(stage_results):
-    """Build a Graph section showing execution status of each stage as a visual bar chart."""
+    """Build a Graph section showing execution status of each stage.
+
+    Table layout with a solid-color bar cell so the chart survives mail
+    clients that drop <style> blocks (Outlook) as well as browsers.
+    """
+    bar_colors = {
+        'status-pass': '#22c55e',
+        'status-fail': '#ef4444',
+        'status-skipped': '#9ca3af',
+    }
+    label_colors = {
+        'status-pass': '#166534',
+        'status-fail': '#991b1b',
+        'status-skipped': '#6b7280',
+    }
+    bar_widths = {'status-pass': '100%', 'status-fail': '100%', 'status-skipped': '30%'}
     rows = []
     for stage_result in stage_results:
         label, css_class, icon = get_stage_status_label(stage_result)
         stage_name = capitalize_heading(stage_result['stage_name'])
         rows.append(
-            f'<div class="graph-row">'
-            f'<span class="graph-stage-name">{html.escape(stage_name)}</span>'
-            f'<div class="graph-bar-track">'
-            f'<div class="graph-bar {css_class}"></div>'
-            f'</div>'
-            f'<span class="graph-icon {css_class}">{icon}</span>'
-            f'<span class="graph-label {css_class}">{html.escape(label)}</span>'
-            f'</div>'
+            f'<tr>'
+            f'<td class="graph-stage-name" style="font-weight:600;font-size:14px;'
+            f'padding:8px 12px 8px 0;white-space:nowrap;">{html.escape(stage_name)}</td>'
+            f'<td style="width:100%;padding:8px 12px 8px 0;">'
+            f'<table role="presentation" cellpadding="0" cellspacing="0" '
+            f'style="width:100%;border-collapse:collapse;background:#f1f5f9;'
+            f'border:1px solid #e2e8f0;border-radius:6px;"><tr>'
+            f'<td class="graph-bar {css_class}" style="width:{bar_widths[css_class]};'
+            f'height:22px;background:{bar_colors[css_class]};border-radius:6px;'
+            f'font-size:0;line-height:0;">&nbsp;</td>'
+            f'<td style="font-size:0;line-height:0;">&nbsp;</td>'
+            f'</tr></table></td>'
+            f'<td class="graph-icon {css_class}" style="font-size:18px;'
+            f'color:{label_colors[css_class]};padding:8px 6px 8px 0;">{icon}</td>'
+            f'<td class="graph-label {css_class}" style="font-size:13px;font-weight:600;'
+            f'color:{label_colors[css_class]};white-space:nowrap;">{html.escape(label)}</td>'
+            f'</tr>'
         )
 
-    body_html = ''.join(rows)
+    body_html = (
+        '<table role="presentation" cellpadding="0" cellspacing="0" '
+        'style="width:100%;border-collapse:collapse;">'
+        + ''.join(rows)
+        + '</table>'
+    )
     return (
-        f'<section class="stage-section">'
-        f'<h2 class="stage-title">Graph</h2>'
-        f'<div class="stage-grid">'
-        f'<section class="stage-panel">{body_html}</section>'
-        f'</div>'
+        f'<section class="stage-section"{style_attr("stage-section")}>'
+        f'<h2 class="stage-title"{style_attr("stage-title")}>Graph</h2>'
+        f'<section class="stage-panel"{style_attr("stage-panel")}>{body_html}</section>'
         f'</section>'
     )
 
@@ -975,10 +1033,10 @@ def write_combined_summary_html(stage_results, summary_html_path, root_path=None
         }}
     </style>
 </head>
-<body>
-    <div class=\"container\">
-        <div class=\"header\">Summary</div>
-        <div class=\"content\">{graph_section_html}{violations_file_scope_html}{stage_sections_html}</div>
+<body style="{EMAIL_STYLES['body']}">
+    <div class=\"container\" style="{EMAIL_STYLES['container']}">
+        <div class=\"header\" style="{EMAIL_STYLES['header']}">Summary</div>
+        <div class=\"content\" style="{EMAIL_STYLES['content']}">{graph_section_html}{violations_file_scope_html}{stage_sections_html}</div>
     </div>
 </body>
 </html>
