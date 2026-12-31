@@ -86,21 +86,6 @@ jobs:
             echo "SUMMARY_HTML=$RENAMED_SUMMARY" >> "$GITHUB_ENV"
           fi
 
-          if [ $ret -ne 0 ]; then
-
-            STR_ATTACHMENT=""
-            cd "$GITHUB_WORKSPACE"
-
-            for file in "$GITHUB_WORKSPACE"/code-analysis-report*.zip; do
-              if [[ -f "$file" ]]; then
-                STR_ATTACHMENT="$file"
-              fi
-            done
-
-            echo $STR_ATTACHMENT >> "$GITHUB_WORKSPACE/attachments.txt"
-
-          fi
-
           exit $ret
 
       # Concurrent branch runs all publish to gh-pages; the script
