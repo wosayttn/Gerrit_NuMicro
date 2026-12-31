@@ -60,13 +60,13 @@
     "file": "code-analysis-summary-MS70_M251.html",
     "stage1": {
       "status": "Fail",
-      "misra": 49,
-      "cppcheck": 3
+      "misra": 645,
+      "cppcheck": 8
     },
     "stage2": {
       "status": "Fail",
-      "misra": 4,
-      "cppcheck": 0
+      "misra": 38,
+      "cppcheck": 1
     }
   },
   {
