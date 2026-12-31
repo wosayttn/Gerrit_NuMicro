@@ -115,14 +115,14 @@
     "branch": "MS70_M5531",
     "file": "code-analysis-summary-MS70_M5531.html",
     "stage1": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 1325,
+      "cppcheck": 6
     },
     "stage2": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 133,
+      "cppcheck": 25
     }
   },
   {
