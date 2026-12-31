@@ -88,13 +88,13 @@
     "file": "code-analysis-summary-MS70_M3351.html",
     "stage1": {
       "status": "Fail",
-      "misra": 209,
-      "cppcheck": 0
+      "misra": 840,
+      "cppcheck": 8
     },
     "stage2": {
       "status": "Fail",
-      "misra": 650,
-      "cppcheck": 48
+      "misra": 61,
+      "cppcheck": 9
     }
   },
   {
