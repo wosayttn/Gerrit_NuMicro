@@ -9,13 +9,13 @@ import sys
 from pathlib import Path
 
 STAGE_STATUS_RE = re.compile(
-    r'<span class="graph-stage-name">\s*(Stage\s*[12])\s*</span>'
+    r'class="graph-stage-name"[^>]*>\s*(Stage\s*[12])\s*<'
     r".*?"
-    r'<span class="graph-label status-(\w+)">',
+    r'class="graph-label status-(\w+)"',
     re.DOTALL | re.IGNORECASE,
 )
 STAGE_SECTION_RE = re.compile(
-    r'<h2 class="stage-title">\s*(Stage\s*[12])\s*</h2>(.*?)(?=<h2 class="stage-title">|\Z)',
+    r'<h2 class="stage-title"[^>]*>\s*(Stage\s*[12])\s*</h2>(.*?)(?=<h2 class="stage-title"|\Z)',
     re.DOTALL | re.IGNORECASE,
 )
 MISRA_RE = re.compile(r"Total MISRA-C violations:\s*(\d+)", re.IGNORECASE)
