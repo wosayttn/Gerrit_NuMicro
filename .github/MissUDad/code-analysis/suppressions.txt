@@ -1,0 +1,9 @@
+*:*Library/CMSIS/*
+*:*Library/StdDriver/*/emac/*
+*:*Library/StdDriver/*/gdma/*
+*:*Library/StdDriver/*/npu/*
+*:*Library/StdDriver/*/scu/*
+*:*Library/PowerDeliveryLib/*
+*:*Library/Device/Nuvoton/*/Source/GCC/semihosting.h
+*:*Library/Device/Nuvoton/*/Source/GCC/_syscalls.c
+syntaxError:*/Library/Device/Nuvoton/*/Source/startup_*.c
