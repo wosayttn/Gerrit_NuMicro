@@ -7,3 +7,4 @@
 *:*Library/Device/Nuvoton/*/Source/GCC/semihosting.h
 *:*Library/Device/Nuvoton/*/Source/GCC/_syscalls.c
 syntaxError:*/Library/Device/Nuvoton/*/Source/startup_*.c
+simplecppPortabilityNoEofNewline:*
