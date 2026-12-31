@@ -84,6 +84,7 @@ jobs:
           if [[ -f "$MISRA_STATUS" ]]; then
             cp "$MISRA_STATUS" "$RENAMED_SUMMARY"
             echo "SUMMARY_HTML=$RENAMED_SUMMARY" >> "$GITHUB_ENV"
+            echo "MAIL_BODY_HTML=$GITHUB_WORKSPACE/output/mail-violations.html" >> "$GITHUB_ENV"
           fi
 
           exit $ret
@@ -114,5 +115,5 @@ jobs:
           default-mail-to: ${{ secrets.MAIL_TO }}
           workflow-name: ${{ github.workflow }}
           ref-name: ${{ github.ref_name }}
-          html-body-file: ${{ env.SUMMARY_HTML }}
+          html-body-file: ${{ env.MAIL_BODY_HTML }}
 
