@@ -90,6 +90,12 @@ def find_cppcheck_binary():
     override = os.environ.get('CPPCHECK')
     if override:
         return override
+    # Bundled layout (Windows engineer package): cppcheck/cppcheck.exe
+    # next to this script, so no installation or PATH setup is needed.
+    for bundled in ('cppcheck.exe', 'cppcheck'):
+        candidate = os.path.join(CPPCHECK_ABS_PATH, 'cppcheck', bundled)
+        if os.path.isfile(candidate):
+            return candidate
     return shutil.which('cppcheck')
 
 
@@ -104,6 +110,13 @@ def find_misra_addon():
             os.path.join(
                 os.path.dirname(os.path.dirname(os.path.abspath(cppcheck_binary))),
                 'share', 'Cppcheck', 'addons', 'misra.py',
+            )
+        )
+        # Windows installs keep addons next to cppcheck.exe.
+        candidates.append(
+            os.path.join(
+                os.path.dirname(os.path.abspath(cppcheck_binary)),
+                'addons', 'misra.py',
             )
         )
     candidates += [
@@ -1410,8 +1423,18 @@ def run_cppcheck_phase(
         if not username.startswith('sasms00jenkins'):
             cppcheck_output_html_abs_path = os.path.join(cppcheck_output_abs_path, f'cppcheck_html_{phase_suffix}')
             htmlreport_binary = shutil.which('cppcheck-htmlreport')
+            bundled_htmlreport = os.path.join(
+                CPPCHECK_ABS_PATH, 'cppcheck', 'cppcheck-htmlreport'
+            )
+            if not htmlreport_binary and os.path.isfile(bundled_htmlreport):
+                # Bundled copy is a Python script without an extension,
+                # which Windows cannot execute directly.
+                htmlreport_binary = bundled_htmlreport
+                htmlreport_cmd_prefix = [sys.executable]
+            else:
+                htmlreport_cmd_prefix = []
             if htmlreport_binary:
-                htmlreport_cmd = [
+                htmlreport_cmd = htmlreport_cmd_prefix + [
                     htmlreport_binary,
                     '--file=' + cppcheck_report_abs_path,
                     '--report-dir=' + cppcheck_output_html_abs_path,
