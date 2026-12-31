@@ -34,18 +34,46 @@ MISRA_SUPPRESS_RULES = (
     '1.3,11.4,11.6,13.5,14.4,15.5,20.10,21.1,2.3,2.4,2.5,8.7,19.2'
 )
 
-# Pin one deterministic analysis configuration (Arm GNU toolchain,
-# Cortex-M33 / Armv8-M Mainline with CMSE). The Windows tool used --force,
-# which makes cppcheck enumerate every #ifdef configuration of every file
-# (97 configurations for ks.c alone, each re-running the MISRA addon);
-# that does not finish in CI time and the checked configurations are not
-# the target compiler anyway. Other compiler macros are undefined so the
-# CMSIS headers select the GCC path instead of erroring out.
-PINNED_CONFIG_DEFINES = [
+# Pin one deterministic analysis configuration per branch. The Windows
+# tool used --force, which makes cppcheck enumerate every #ifdef
+# configuration of every file (97 configurations for ks.c alone, each
+# re-running the MISRA addon); that does not finish in CI time and most
+# enumerated configurations are not the target compiler anyway. Instead
+# detect the branch's Cortex-M core from its device header
+# (core_cm0/cm23/cm33/cm55.h) and pin the matching Arm GNU defines, so
+# each series is analyzed as its own architecture. Other compiler
+# macros are undefined so the CMSIS headers select the GCC path instead
+# of erroring out. CODE_ANALYSIS_CORE (cm0/cm23/cm33/cm55) overrides
+# detection.
+CORE_CONFIG_DEFINES = {
+    'cm0': [
+        '-D__ARM_ARCH=6',
+        '-D__ARM_ARCH_ISA_THUMB=1',
+        '-D__ARM_ARCH_6M__=1',
+    ],
+    'cm23': [
+        '-D__ARM_ARCH=8',
+        '-D__ARM_ARCH_ISA_THUMB=2',
+        '-D__ARM_ARCH_8M_BASE__=1',
+        '-D__ARM_FEATURE_CMSE=3',
+    ],
+    'cm33': [
+        '-D__ARM_ARCH=8',
+        '-D__ARM_ARCH_ISA_THUMB=2',
+        '-D__ARM_ARCH_8M_MAIN__=1',
+        '-D__ARM_FEATURE_CMSE=3',
+    ],
+    'cm55': [
+        '-D__ARM_ARCH=8',
+        '-D__ARM_ARCH_ISA_THUMB=2',
+        '-D__ARM_ARCH_8M_MAIN__=1',
+        '-D__ARM_ARCH_8_1M_MAIN__=1',
+        '-D__ARM_FEATURE_CMSE=3',
+    ],
+}
+COMMON_CONFIG_DEFINES = [
     '-D__GNUC__',
     "-D__ARM_ARCH_PROFILE='M'",
-    '-D__ARM_ARCH_8M_MAIN__=1',
-    '-D__ARM_FEATURE_CMSE=3',
     '-U__ICCARM__',
     '-U__CC_ARM',
     '-U__ARMCC_VERSION',
@@ -53,6 +81,32 @@ PINNED_CONFIG_DEFINES = [
     '-U__ti__',
     '-U__CSMC__',
 ]
+
+
+def detect_core_config(base_path):
+    """Return (core_name, defines) for the BSP at base_path."""
+    import glob
+    import re
+
+    core = os.environ.get('CODE_ANALYSIS_CORE', '').strip().lower()
+    if core not in CORE_CONFIG_DEFINES:
+        core = None
+        pattern = os.path.join(
+            base_path, 'Library', 'Device', 'Nuvoton', '*', 'Include', '*.h'
+        )
+        for header in sorted(glob.glob(pattern)):
+            try:
+                with open(header, encoding='utf-8', errors='replace') as f:
+                    match = re.search(r'core_(cm\d+)\.h', f.read())
+            except OSError:
+                continue
+            if match and match.group(1) in CORE_CONFIG_DEFINES:
+                core = match.group(1)
+                break
+    if core is None:
+        core = 'cm33'
+    return core, COMMON_CONFIG_DEFINES + CORE_CONFIG_DEFINES[core]
+
 
 # Quiet mode (CODE_ANALYSIS_QUIET=1, set by the CI workflow): only the
 # cppcheck "n/total files checked xx% done" progress lines are printed;
@@ -1363,7 +1417,7 @@ def run_cppcheck_phase(
         '--xml-version=2',
         '--check-level=exhaustive',
         '--checkers-report=' + cppcheck_checkers_log_abs_path,
-    ] + PINNED_CONFIG_DEFINES
+    ] + detect_core_config(bsp_abs_path)[1]
 
     for inc in include_dirs:
         cppcheck_cmd.extend(['-I', inc])
