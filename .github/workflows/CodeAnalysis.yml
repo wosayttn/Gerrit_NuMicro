@@ -104,39 +104,21 @@ jobs:
 
           fi
 
-          # Prepare GitHub Pages deployment (always run)
-          cd "$GITHUB_WORKSPACE"
-          PAGES_DIR="$GITHUB_WORKSPACE/pages"
-          mkdir -p "$PAGES_DIR"
-
-          # Fetch existing pages content from gh-pages branch
-          if git fetch origin gh-pages 2>/dev/null; then
-            for f in $(git ls-tree --name-only origin/gh-pages -- codeanalysis/ | grep -v '^codeanalysis/index\.html$'); do
-              fname=$(basename "$f")
-              git show "origin/gh-pages:$f" > "$PAGES_DIR/$fname" 2>/dev/null || true
-            done
-          fi
-
-          # Copy new summary into pages (only exists on failure)
-          BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
-          RENAMED_SUMMARY="$GITHUB_WORKSPACE/output/code-analysis-summary-${BRANCH_NAME}.html"
-          if [[ -f "$RENAMED_SUMMARY" ]]; then
-            cp "$RENAMED_SUMMARY" "$PAGES_DIR/"
-          fi
-
-          # Generate reports.json and index.html with Stage 1 / Stage 2 info
-          python3 "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR" > /dev/null
-
           exit $ret
 
+      # Concurrent branch runs all publish to gh-pages; the script
+      # retries from the latest tip so summaries and the shared index
+      # merge instead of overwriting each other.
       - name: Persist pages to gh-pages branch
         if: always()
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./pages
-          destination_dir: codeanalysis
-          keep_files: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
+          bash "$GITHUB_WORKSPACE/.github/scripts/persist_codeanalysis_pages.sh" \
+            "$GITHUB_WORKSPACE/output/code-analysis-summary-${BRANCH_NAME}.html" \
+            "$BRANCH_NAME"
 
       - name: Send mail
         if: failure()
