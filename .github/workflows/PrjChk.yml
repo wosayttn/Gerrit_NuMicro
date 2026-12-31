@@ -1,9 +1,6 @@
 name: Project Checking
 
 on:
-  push:
-    branches:
-      - MS70*
   workflow_dispatch:
 
 jobs:
