@@ -129,14 +129,14 @@
     "branch": "MS70_M55M1",
     "file": "code-analysis-summary-MS70_M55M1.html",
     "stage1": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 1321,
+      "cppcheck": 6
     },
     "stage2": {
-      "status": "Pass",
-      "misra": 0,
-      "cppcheck": 0
+      "status": "Fail",
+      "misra": 129,
+      "cppcheck": 25
     }
   },
   {
