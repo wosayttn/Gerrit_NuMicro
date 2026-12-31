@@ -23,12 +23,31 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install cppcheck
+      - name: Cache cppcheck 2.23.0
+        id: cache-cppcheck
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/cppcheck-2.23.0
+          key: cppcheck-2.23.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build cppcheck 2.23.0 from the official repository
+        if: steps.cache-cppcheck.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cppcheck
-          cppcheck --version
+          git clone --depth 1 --branch 2.23.0 https://github.com/danmar/cppcheck.git "$RUNNER_TEMP/cppcheck-2.23.0"
+          cmake -S "$RUNNER_TEMP/cppcheck-2.23.0" -B "$RUNNER_TEMP/cppcheck-2.23.0/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_MATCHCOMPILER=ON \
+            -DHAVE_RULES=ON \
+            -DCMAKE_INSTALL_PREFIX="$HOME/.local/cppcheck-2.23.0"
+          cmake --build "$RUNNER_TEMP/cppcheck-2.23.0/build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/cppcheck-2.23.0/build"
+
+      - name: Use cppcheck 2.23.0
+        shell: bash
+        run: |
+          echo "$HOME/.local/cppcheck-2.23.0/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/cppcheck-2.23.0/bin/cppcheck" --version
           python3 --version
 
       - name: Code analysis
@@ -36,7 +55,7 @@ jobs:
         run: |
           set +e -x
 
-          python3 "$GITHUB_WORKSPACE/.github/code-analysis/code-analysis.py" "$GITHUB_WORKSPACE"
+          python3 "$GITHUB_WORKSPACE/.github/MissUDad/code-analysis/code-analysis.py" "$GITHUB_WORKSPACE"
           ret=$?
 
           # Rename summary HTML (exists on both success and failure)
@@ -112,7 +131,7 @@ jobs:
           mail-to-ms10: ${{ secrets.MAIL_TO_MS10 }}
           mail-to-ms20: ${{ secrets.MAIL_TO_MS20 }}
           mail-to-ms40: ${{ secrets.MAIL_TO_MS40 }}
-          mail-to-ms70: ${{ secrets.MAIL_TO_MS70 }}
+          mail-to-ms70: ${{ secrets.MAIL_TO }}
           default-mail-to: ${{ secrets.MAIL_TO }}
           workflow-name: ${{ github.workflow }}
           ref-name: ${{ github.ref_name }}

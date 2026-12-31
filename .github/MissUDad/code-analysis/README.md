@@ -15,22 +15,29 @@ packs `code-analysis-report_<timestamp>.zip` next to `output/`.
 ## Requirements
 
 - Python 3.10+
-- Cppcheck with its addons and `cppcheck-htmlreport`, e.g. on Ubuntu:
+- Cppcheck 2.23.0 with its addons and `cppcheck-htmlreport`, built from
+  the official repository (the CI workflow does this and caches it):
 
 ```bash
-sudo apt-get install -y cppcheck
+git clone --depth 1 --branch 2.23.0 https://github.com/danmar/cppcheck.git
+cmake -S cppcheck -B cppcheck/build -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_MATCHCOMPILER=ON -DHAVE_RULES=ON \
+  -DCMAKE_INSTALL_PREFIX="$HOME/.local/cppcheck-2.23.0"
+cmake --build cppcheck/build -j"$(nproc)"
+cmake --install cppcheck/build
+export PATH="$HOME/.local/cppcheck-2.23.0/bin:$PATH"
 ```
 
 The Windows bundle (`cppcheck.exe`, DLLs, `cfg/`, `lang/`, `platforms/`,
-`addons/`) is not needed: the system package provides the binary, the MISRA
-addon, and the HTML report generator. The MISRA rule-text file is not stored
+`addons/`) is not needed: the installed package provides the binary, the
+MISRA addon, and the HTML report generator. The MISRA rule-text file is not stored
 in this repository; set `MISRA_RULE_TEXTS=/path/to/MISRA_C_2012_Rules.txt`
 locally if full rule headings are wanted in the report.
 
 ## Run
 
 ```bash
-python3 .github/code-analysis/code-analysis.py "$PWD"
+python3 .github/MissUDad/code-analysis/code-analysis.py "$PWD"
 ```
 
 Exit code is non-zero when Cppcheck reports violations

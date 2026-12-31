@@ -63,9 +63,19 @@ def find_cppcheck_binary():
 
 
 def find_misra_addon():
-    """Locate the MISRA addon shipped with the system cppcheck package."""
-    candidates = [
-        os.environ.get('CPPCHECK_MISRA_ADDON', ''),
+    """Locate the MISRA addon shipped with the installed cppcheck."""
+    candidates = [os.environ.get('CPPCHECK_MISRA_ADDON', '')]
+    cppcheck_binary = find_cppcheck_binary()
+    if cppcheck_binary:
+        # Source installs (e.g. ~/.local/cppcheck-2.23.0) keep addons under
+        # <prefix>/share/Cppcheck/addons next to <prefix>/bin/cppcheck.
+        candidates.append(
+            os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(cppcheck_binary))),
+                'share', 'Cppcheck', 'addons', 'misra.py',
+            )
+        )
+    candidates += [
         '/usr/lib/x86_64-linux-gnu/cppcheck/addons/misra.py',
         '/usr/lib/cppcheck/addons/misra.py',
         '/usr/lib64/cppcheck/addons/misra.py',
