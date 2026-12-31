@@ -75,12 +75,12 @@
     "stage1": {
       "status": "Fail",
       "misra": 570,
-      "cppcheck": 5
+      "cppcheck": 4
     },
     "stage2": {
       "status": "Fail",
       "misra": 8,
-      "cppcheck": 1
+      "cppcheck": 0
     }
   },
   {
