@@ -16,26 +16,65 @@ concurrency:
 
 jobs:
   CodeAnalysis:
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Code analysis
+      - name: Cache cppcheck
+        id: cache-cppcheck
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/cppcheck-2.23.0
+          key: cppcheck-2.23.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build cppcheck from the official repository
+        if: steps.cache-cppcheck.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          CODE_ANALYSIS="D:/code-analysis/CPPCHECK_MISRA"
+          git clone --depth 1 --branch 2.23.0 https://github.com/danmar/cppcheck.git "$RUNNER_TEMP/cppcheck-2.23.0"
+          cmake -S "$RUNNER_TEMP/cppcheck-2.23.0" -B "$RUNNER_TEMP/cppcheck-2.23.0/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_MATCHCOMPILER=ON \
+            -DHAVE_RULES=ON \
+            -DCMAKE_INSTALL_PREFIX="$HOME/.local/cppcheck-2.23.0"
+          cmake --build "$RUNNER_TEMP/cppcheck-2.23.0/build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/cppcheck-2.23.0/build"
 
-          set +e -x
+      - name: Use cppcheck
+        shell: bash
+        run: |
+          echo "$HOME/.local/cppcheck-2.23.0/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/cppcheck-2.23.0/bin/cppcheck" --version
+          python3 --version
 
-          cd "$CODE_ANALYSIS"
+      # The MISRA rule-text file is internal and must not live in the repo.
+      # It is stored base64-encoded in the MISRA_RULE_TEXTS_B64 Actions
+      # secret and materialized only on the runner; without the secret the
+      # analysis still runs and reports rule ids with generic messages.
+      - name: Restore MISRA rule texts from secret
+        shell: bash
+        env:
+          MISRA_RULE_TEXTS_B64: ${{ secrets.MISRA_RULE_TEXTS_B64 }}
+        run: |
+          if [ -n "$MISRA_RULE_TEXTS_B64" ]; then
+            printf '%s' "$MISRA_RULE_TEXTS_B64" | base64 --decode > "$RUNNER_TEMP/MISRA_C_2012_Rules.txt"
+            echo "MISRA_RULE_TEXTS=$RUNNER_TEMP/MISRA_C_2012_Rules.txt" >> "$GITHUB_ENV"
+            echo "MISRA rule texts restored from secret."
+          else
+            echo "MISRA_RULE_TEXTS_B64 secret not set; reports will show rule ids only."
+          fi
 
-          git pull
+      - name: Code analysis
+        shell: bash
+        env:
+          CODE_ANALYSIS_QUIET: '1'
+        run: |
+          set +e
 
-          pip install -r requirements.txt
-
-          python code-analysis.py $GITHUB_WORKSPACE > /dev/null 2>&1
+          python3 "$GITHUB_WORKSPACE/.github/MissUDad/code-analysis/code-analysis.py" "$GITHUB_WORKSPACE"
           ret=$?
 
           # Rename summary HTML (exists on both success and failure)
@@ -44,64 +83,25 @@ jobs:
           RENAMED_SUMMARY="$GITHUB_WORKSPACE/output/code-analysis-summary-${BRANCH_NAME}.html"
           if [[ -f "$MISRA_STATUS" ]]; then
             cp "$MISRA_STATUS" "$RENAMED_SUMMARY"
+            echo "SUMMARY_HTML=$RENAMED_SUMMARY" >> "$GITHUB_ENV"
+            echo "MAIL_BODY_HTML=$GITHUB_WORKSPACE/output/mail-violations.html" >> "$GITHUB_ENV"
           fi
-
-          if [ $ret -ne 0 ]; then
-
-            STR_ATTACHMENT=""
-            cd "$GITHUB_WORKSPACE"
-
-            for file in "$GITHUB_WORKSPACE"/code-analysis-report*.zip; do
-              if [[ -f "$file" ]]; then
-                STR_ATTACHMENT="$file"
-              fi
-            done
-
-            if [[ -f "$RENAMED_SUMMARY" ]]; then
-              STR_ATTACHMENT="$STR_ATTACHMENT,$RENAMED_SUMMARY"
-            fi
-
-            echo $STR_ATTACHMENT >> "$GITHUB_WORKSPACE/attachments.txt"
-
-          else
-
-            echo "🎉 Code analysis script succeeded!"
-
-          fi
-
-          # Prepare GitHub Pages deployment (always run)
-          cd "$GITHUB_WORKSPACE"
-          PAGES_DIR="$GITHUB_WORKSPACE/pages"
-          mkdir -p "$PAGES_DIR"
-
-          # Fetch existing pages content from gh-pages branch
-          if git fetch origin gh-pages 2>/dev/null; then
-            for f in $(git ls-tree --name-only origin/gh-pages -- codeanalysis/ | grep -v '^codeanalysis/index\.html$'); do
-              fname=$(basename "$f")
-              git show "origin/gh-pages:$f" > "$PAGES_DIR/$fname" 2>/dev/null || true
-            done
-          fi
-
-          # Copy new summary into pages (only exists on failure)
-          BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
-          RENAMED_SUMMARY="$GITHUB_WORKSPACE/output/code-analysis-summary-${BRANCH_NAME}.html"
-          if [[ -f "$RENAMED_SUMMARY" ]]; then
-            cp "$RENAMED_SUMMARY" "$PAGES_DIR/"
-          fi
-
-          # Generate reports.json and index.html with Stage 1 / Stage 2 info
-          python "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR"
 
           exit $ret
 
+      # Concurrent branch runs all publish to gh-pages; the script
+      # retries from the latest tip so summaries and the shared index
+      # merge instead of overwriting each other.
       - name: Persist pages to gh-pages branch
         if: always()
-        uses: peaceiris/actions-gh-pages@v4
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./pages
-          destination_dir: codeanalysis
-          keep_files: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BRANCH_NAME="${GITHUB_REF_NAME//\//-}"
+          bash "$GITHUB_WORKSPACE/.github/scripts/persist_codeanalysis_pages.sh" \
+            "$GITHUB_WORKSPACE/output/code-analysis-summary-${BRANCH_NAME}.html" \
+            "$BRANCH_NAME"
 
       - name: Send mail
         if: failure()
@@ -111,8 +111,9 @@ jobs:
           mail-to-ms10: ${{ secrets.MAIL_TO_MS10 }}
           mail-to-ms20: ${{ secrets.MAIL_TO_MS20 }}
           mail-to-ms40: ${{ secrets.MAIL_TO_MS40 }}
-          mail-to-ms70: ${{ secrets.MAIL_TO_MS70 }}
+          mail-to-ms70: ${{ secrets.MAIL_TO }}
           default-mail-to: ${{ secrets.MAIL_TO }}
           workflow-name: ${{ github.workflow }}
           ref-name: ${{ github.ref_name }}
+          html-body-file: ${{ env.MAIL_BODY_HTML }}
 
