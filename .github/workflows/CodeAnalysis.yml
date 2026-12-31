@@ -16,26 +16,65 @@ concurrency:
 
 jobs:
   CodeAnalysis:
-    runs-on: self-hosted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Code analysis
+      - name: Cache cppcheck
+        id: cache-cppcheck
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/cppcheck-2.23.0
+          key: cppcheck-2.23.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build cppcheck from the official repository
+        if: steps.cache-cppcheck.outputs.cache-hit != 'true'
         shell: bash
         run: |
-          CODE_ANALYSIS="D:/code-analysis/CPPCHECK_MISRA"
+          git clone --depth 1 --branch 2.23.0 https://github.com/danmar/cppcheck.git "$RUNNER_TEMP/cppcheck-2.23.0"
+          cmake -S "$RUNNER_TEMP/cppcheck-2.23.0" -B "$RUNNER_TEMP/cppcheck-2.23.0/build" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DUSE_MATCHCOMPILER=ON \
+            -DHAVE_RULES=ON \
+            -DCMAKE_INSTALL_PREFIX="$HOME/.local/cppcheck-2.23.0"
+          cmake --build "$RUNNER_TEMP/cppcheck-2.23.0/build" -j"$(nproc)"
+          cmake --install "$RUNNER_TEMP/cppcheck-2.23.0/build"
 
-          set +e -x
+      - name: Use cppcheck
+        shell: bash
+        run: |
+          echo "$HOME/.local/cppcheck-2.23.0/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/cppcheck-2.23.0/bin/cppcheck" --version
+          python3 --version
 
-          cd "$CODE_ANALYSIS"
+      # The MISRA rule-text file is internal and must not live in the repo.
+      # It is stored base64-encoded in the MISRA_RULE_TEXTS_B64 Actions
+      # secret and materialized only on the runner; without the secret the
+      # analysis still runs and reports rule ids with generic messages.
+      - name: Restore MISRA rule texts from secret
+        shell: bash
+        env:
+          MISRA_RULE_TEXTS_B64: ${{ secrets.MISRA_RULE_TEXTS_B64 }}
+        run: |
+          if [ -n "$MISRA_RULE_TEXTS_B64" ]; then
+            printf '%s' "$MISRA_RULE_TEXTS_B64" | base64 --decode > "$RUNNER_TEMP/MISRA_C_2012_Rules.txt"
+            echo "MISRA_RULE_TEXTS=$RUNNER_TEMP/MISRA_C_2012_Rules.txt" >> "$GITHUB_ENV"
+            echo "MISRA rule texts restored from secret."
+          else
+            echo "MISRA_RULE_TEXTS_B64 secret not set; reports will show rule ids only."
+          fi
 
-          git pull
+      - name: Code analysis
+        shell: bash
+        env:
+          CODE_ANALYSIS_QUIET: '1'
+        run: |
+          set +e
 
-          pip install -r requirements.txt
-
-          python code-analysis.py $GITHUB_WORKSPACE > /dev/null 2>&1
+          python3 "$GITHUB_WORKSPACE/.github/MissUDad/code-analysis/code-analysis.py" "$GITHUB_WORKSPACE"
           ret=$?
 
           # Rename summary HTML (exists on both success and failure)
@@ -63,10 +102,6 @@ jobs:
 
             echo $STR_ATTACHMENT >> "$GITHUB_WORKSPACE/attachments.txt"
 
-          else
-
-            echo "🎉 Code analysis script succeeded!"
-
           fi
 
           # Prepare GitHub Pages deployment (always run)
@@ -90,7 +125,7 @@ jobs:
           fi
 
           # Generate reports.json and index.html with Stage 1 / Stage 2 info
-          python "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR"
+          python3 "$GITHUB_WORKSPACE/.github/scripts/generate_codeanalysis_index.py" "$PAGES_DIR" > /dev/null
 
           exit $ret
 
@@ -111,7 +146,7 @@ jobs:
           mail-to-ms10: ${{ secrets.MAIL_TO_MS10 }}
           mail-to-ms20: ${{ secrets.MAIL_TO_MS20 }}
           mail-to-ms40: ${{ secrets.MAIL_TO_MS40 }}
-          mail-to-ms70: ${{ secrets.MAIL_TO_MS70 }}
+          mail-to-ms70: ${{ secrets.MAIL_TO }}
           default-mail-to: ${{ secrets.MAIL_TO }}
           workflow-name: ${{ github.workflow }}
           ref-name: ${{ github.ref_name }}
