@@ -1521,15 +1521,14 @@ def run_cppcheck_phase(
     }
 
 def write_mail_violations_html(stage_results, mail_html_path, root_path):
-    """Write a plain mail body listing violating files and messages only.
+    """Write a plain mail body listing violating file paths only.
 
-    The styled summary HTML renders poorly in mail clients, so the mail
-    body is just, per stage and file, each distinct message with the
-    lines it occurs on. Grouping identical messages keeps the mail
-    small when one rule fires hundreds of times in a file.
+    Recipients do not read long violation details in mail, so the body
+    is just, per stage, each file that has at least one violation,
+    listed once. Messages, rule ids, line numbers and counts stay in
+    the gh-pages summary and the HTML report.
     """
     import html as html_module
-    from collections import OrderedDict
 
     sections = []
     for stage_result in stage_results:
@@ -1538,8 +1537,8 @@ def write_mail_violations_html(stage_results, mail_html_path, root_path):
             os.path.dirname(mail_html_path),
             f'cppcheck-report-{stage_name}.txt',
         )
-        grouped = OrderedDict()
-        total = 0
+        file_paths = []
+        seen = set()
         if stage_result.get('executed') and os.path.exists(report_path):
             try:
                 tree = ET.parse(report_path)
@@ -1547,48 +1546,32 @@ def write_mail_violations_html(stage_results, mail_html_path, root_path):
                 tree = None
             if tree is not None:
                 for error in tree.getroot().iter('error'):
-                    issue_id = error.get('id', '')
-                    if issue_id in EXCLUDED_CPPCHECK_ISSUES:
+                    if error.get('id', '') in EXCLUDED_CPPCHECK_ISSUES:
                         continue
                     location = error.find('location')
                     file_path = '(unknown file)'
-                    line_no = ''
                     if location is not None:
                         file_path = location.get('file') or file_path
-                        line_no = location.get('line') or ''
                     if os.path.isabs(file_path):
                         file_path = os.path.relpath(file_path, root_path)
                     file_path = file_path.replace(os.sep, '/')
-                    message = error.get('msg') or error.get('verbose') or ''
-                    key = (file_path, issue_id, message)
-                    grouped.setdefault(key, []).append(line_no)
-                    total += 1
+                    if file_path not in seen:
+                        seen.add(file_path)
+                        file_paths.append(file_path)
         lines = [
             f'<h3 style="margin:16px 0 8px;font-family:Arial,sans-serif;">'
-            f'{stage_name}: {total} violations</h3>'
+            f'{stage_name}: {len(file_paths)} files</h3>'
         ]
-        if not grouped:
+        if file_paths:
+            lines.append(
+                '<pre style="margin:0;font-family:Consolas,monospace;'
+                'font-size:13px;">'
+                + html_module.escape('\n'.join(file_paths))
+                + '</pre>'
+            )
+        else:
             lines.append(
                 '<p style="font-family:Arial,sans-serif;">No violations.</p>'
-            )
-        current_file = None
-        for (file_path, issue_id, message), line_nos in grouped.items():
-            if file_path != current_file:
-                current_file = file_path
-                lines.append(
-                    '<p style="margin:12px 0 4px;font-family:Consolas,'
-                    'monospace;font-weight:bold;">'
-                    + html_module.escape(file_path) + '</p>'
-                )
-            shown = ', '.join(n for n in line_nos if n)
-            suffix = f' (lines {shown})' if shown else ''
-            if len(line_nos) > 1:
-                suffix += f' x{len(line_nos)}'
-            lines.append(
-                '<p style="margin:0 0 2px 16px;font-family:Consolas,'
-                'monospace;font-size:13px;">'
-                + html_module.escape(f'[{issue_id}] {message}{suffix}')
-                + '</p>'
             )
         sections.append('\n'.join(lines))
     document = (
